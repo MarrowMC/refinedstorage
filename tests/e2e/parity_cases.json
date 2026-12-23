@@ -1,0 +1,1067 @@
+{
+  "version": 1,
+  "defaults": {
+    "seed": 120265299357559,
+    "seed_hex": "0x6D6172726F77",
+    "width": 1280,
+    "height": 720,
+    "guiScale": 2,
+    "logical_width": 640,
+    "logical_height": 360,
+    "time": 6000,
+    "time_locked": true,
+    "weather": "clear",
+    "fov": 70,
+    "camera_y_space": "player_feet",
+    "eye_height": 1.62,
+    "env": {
+      "ALSOFT_DRIVERS": "null"
+    },
+    "options": {
+      "tutorialStep": "none",
+      "narrator": 0,
+      "soundCategory_master": 0,
+      "guiScale": 2,
+      "overrideWidth": 1280,
+      "overrideHeight": 720,
+      "renderClouds": "false",
+      "graphicsMode": 1,
+      "bobView": false,
+      "fov": 70,
+      "gamma": 0.5,
+      "pauseOnLostFocus": false
+    },
+    "max_mae_full": 0.002,
+    "max_mae_crop": 0.001,
+    "max_changed_pixel_pct": 0.5
+  },
+  "preamble": [
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule sendCommandFeedback false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule commandBlockOutput false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule announceAdvancements false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doDaylightCycle false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doWeatherCycle false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doMobSpawning false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doInsomnia false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doTraderSpawning false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doPatrolSpawning false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doImmediateRespawn true"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/time set 6000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/weather clear 1000000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty peaceful"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=!minecraft:player]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -16 63 -16 16 63 16 minecraft:grass_block replace"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -8 64 -8 8 72 8 minecraft:air replace"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode creative @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 20
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "controller_3d",
+      "mod": "refinedstorage",
+      "kind": "block_3d",
+      "title": "Refined Storage Controller 3D",
+      "description": "Front 3/4 close-up of the Refined Storage Controller block model and active status texture.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "missing_upstream_jar",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 refinedstorage:controller[energy_type=off] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "controller_3d.png"
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "grid_3d",
+      "mod": "refinedstorage",
+      "kind": "block_3d",
+      "title": "Refined Storage Grid 3D",
+      "description": "Front 3/4 close-up of the Refined Storage Grid terminal facing north.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "missing_upstream_jar",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 refinedstorage:grid[direction=north,active=false] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "grid_3d.png"
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "grid_gui",
+      "mod": "refinedstorage",
+      "kind": "gui",
+      "title": "Refined Storage Grid GUI",
+      "description": "Centered Grid terminal GUI (4 visible rows, search bar, scrollbar, left side-button column, player inventory).",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "missing_upstream_jar",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 0.5,
+        "y": 64,
+        "z": 0.3,
+        "yaw": 0,
+        "pitch": 26.98
+      },
+      "crop": [
+        394,
+        150,
+        448,
+        420
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 refinedstorage:grid[direction=north,active=false] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              0.5,
+              64,
+              0.3
+            ],
+            "yaw": 0,
+            "pitch": 26.98,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 6
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "interact",
+            "pos": [
+              0,
+              64,
+              2
+            ],
+            "face": "north",
+            "hit_uv": [
+              0.5,
+              0.5
+            ],
+            "sneak": false
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "tree_has": "mod:refinedstorage/grid_panel",
+            "timeout_ms": 5000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "text",
+            "id": "mod:refinedstorage/grid_search",
+            "value": ""
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 0,
+            "pitch": 26.98
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 8
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "grid_gui.png"
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "key",
+            "key": "Escape"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 6
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "tree_node",
+          "id": "mod:refinedstorage/grid_panel",
+          "role": "Panel",
+          "nonzero_bounds": true
+        },
+        {
+          "type": "tree_node",
+          "id": "mod:refinedstorage/grid_search",
+          "role": "Input",
+          "nonzero_bounds": true
+        },
+        {
+          "type": "tree_node",
+          "id": "mod:refinedstorage/grid_well",
+          "role": "Panel",
+          "nonzero_bounds": true
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "disk_drive_3d",
+      "mod": "refinedstorage",
+      "kind": "block_3d",
+      "title": "Refined Storage Disk Drive 3D",
+      "description": "Front 3/4 close-up of the Disk Drive housing and 2x4 front drive bays.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "missing_upstream_jar",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 refinedstorage:disk_drive[direction=north] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "disk_drive_3d.png"
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "cable_6way_3d",
+      "mod": "refinedstorage",
+      "kind": "block_3d",
+      "title": "Refined Storage 6-way Cable Junction 3D",
+      "description": "Front 3/4 close-up of a Refined Storage cable connected on all 6 cardinal faces.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "missing_upstream_jar",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 refinedstorage:cable replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 1 64 2 refinedstorage:cable replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock -1 64 2 refinedstorage:cable replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 65 2 refinedstorage:cable replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 63 2 refinedstorage:cable replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 3 refinedstorage:cable replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 1 refinedstorage:cable replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "cable_6way_3d.png"
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 63 2 minecraft:grass_block replace"
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    }
+  ]
+}
