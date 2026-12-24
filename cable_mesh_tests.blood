@@ -338,14 +338,18 @@ test "rs_atlas_uvs parses manifest json, standalone animated strips, clot vfs, a
     assert tbl.lookup("assets/refinedstorage/textures/block/bad_oob.png") is .None
     assert tbl.lookup("assets/refinedstorage/textures/block/bad_point.png") is .None
 
-    // Destructor resolves dedicated active.png, front.png, and shared part_border.png.
+    // Destructor must NOT sample standalone active.png or page-1 front.png out of page 0;
+    // both fall back to stitched page-0 sprites (chassis / cable).
+    assert tbl.lookup_page0("assets/refinedstorage/textures/block/destructor/cutouts/active.png") is .None
+    assert tbl.lookup_page0("assets/refinedstorage/textures/block/destructor/front.png") is .None
     let .Some(des_sp) = tbl.cable_sprites(RS_COLOR_GRAY, RS_PART_DESTRUCTOR) else {
         assert false
         return
     }
-    assert rcm_t_approx(des_sp.led_on.v1, 16.0f32 / 384.0f32, RCM_T_EPS)
     assert rcm_t_approx(des_sp.chassis.u0, 32.0f32 / 256.0f32, RCM_T_EPS)
-    assert rcm_t_approx(des_sp.accent.u1, 16.0f32 / 128.0f32, RCM_T_EPS)
+    assert rcm_t_approx(des_sp.led_on.u0, 32.0f32 / 256.0f32, RCM_T_EPS)
+    assert rcm_t_approx(des_sp.led_on.v1, 80.0f32 / 256.0f32, RCM_T_EPS)
+    assert rcm_t_approx(des_sp.accent.u0, 0.1f32, RCM_T_EPS)
 
     // Importer uses part_border.png for chassis/led_off/led_on and cable dye for accent.
     let .Some(imp_sp) = tbl.cable_sprites(RS_COLOR_GRAY, RS_PART_IMPORTER) else {
@@ -920,5 +924,128 @@ test "an importer facing west or east draws no plate on its north side" {
             assert p[0] >= (12.0f32 / 16.0f32) - 1.0e-4f32
         }
         j += 1u32
+    }
+}
+
+
+test "rs_264_fix_atlas_page0_asset_standalone_and_constructor_strip" {
+    let manifest: str = "{\"width\":512,\"height\":512,\"pages\":[{\"index\":0,\"width\":512,\"height\":512,\"asset\":\"marrow/refinedstorage/atlas_custom.png\"}],\"sprites\":[{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/cable/gray.png\",\"x\":0,\"y\":0,\"w\":16,\"h\":16},{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/cable/part_border.png\",\"x\":16,\"y\":0,\"w\":16,\"h\":16},{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/destructor/front.png\",\"x\":32,\"y\":0,\"w\":16,\"h\":16},{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/destructor/cutouts/inactive.png\",\"x\":48,\"y\":0,\"w\":16,\"h\":16},{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/constructor/front.png\",\"x\":64,\"y\":0,\"w\":16,\"h\":16},{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/constructor/cutouts/inactive.png\",\"x\":80,\"y\":0,\"w\":16,\"h\":16},{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/constructor/cutouts/active.png\",\"x\":96,\"y\":32,\"w\":16,\"h\":192}],\"standalone\":[{\"asset\":\"assets/refinedstorage/textures/block/destructor/cutouts/active.png\",\"width\":16,\"height\":384}]}"
+    let .Some(tbl) = RsAtlasUvs.from_manifest_json(manifest) else {
+        assert false
+        return
+    }
+    assert RsAtlasUvs.page0_asset(tbl) == "marrow/refinedstorage/atlas_custom.png"
+
+    // Standalone destructor active.png is recorded with RS_ATLAS_PAGE_STANDALONE, rejected by lookup_page0,
+    // and falls back to page-0 destructor/cutouts/inactive.png in both cable_sprites and render_live.
+    let .Some(d_entry) = tbl.lookup_entry("assets/refinedstorage/textures/block/destructor/cutouts/active.png") else {
+        assert false
+        return
+    }
+    assert d_entry.page == RS_ATLAS_PAGE_STANDALONE
+    assert tbl.lookup_page0("assets/refinedstorage/textures/block/destructor/cutouts/active.png") is .None
+    let .Some(des_sp) = tbl.cable_sprites(RS_COLOR_GRAY, RS_PART_DESTRUCTOR) else {
+        assert false
+        return
+    }
+    assert rcm_t_approx(des_sp.led_on.u0, 48.0f32 / 512.0f32, RCM_T_EPS)
+    assert rcm_t_approx(des_sp.led_on.u1, 64.0f32 / 512.0f32, RCM_T_EPS)
+    assert rcm_t_approx(des_sp.led_on.v0, 0.0f32, RCM_T_EPS)
+    assert rcm_t_approx(des_sp.led_on.v1, 16.0f32 / 512.0f32, RCM_T_EPS)
+
+    // Full-strip 16x192 constructor active.png is sliced to frame 0 (16x16 at y=32..48), not squashed.
+    let .Some(con_sp) = tbl.cable_sprites(RS_COLOR_GRAY, RS_PART_CONSTRUCTOR) else {
+        assert false
+        return
+    }
+    assert rcm_t_approx(con_sp.led_on.u0, 96.0f32 / 512.0f32, RCM_T_EPS)
+    assert rcm_t_approx(con_sp.led_on.u1, 112.0f32 / 512.0f32, RCM_T_EPS)
+    assert rcm_t_approx(con_sp.led_on.v0, 32.0f32 / 512.0f32, RCM_T_EPS)
+    assert rcm_t_approx(con_sp.led_on.v1, 48.0f32 / 512.0f32, RCM_T_EPS)
+
+    // render_live's rrl_resolve_cable_sprites matches both behaviors.
+    let cache: RsRenderCache = RsRenderCache.new()
+    let .Some(rl_des) = rrl_resolve_cable_sprites(cache, tbl, RS_COLOR_GRAY, RS_PART_DESTRUCTOR) else {
+        assert false
+        return
+    }
+    assert rcm_t_approx(rl_des.led_on.u0, 48.0f32 / 512.0f32, RCM_T_EPS)
+    assert rcm_t_approx(rl_des.led_on.v1, 16.0f32 / 512.0f32, RCM_T_EPS)
+    let .Some(rl_con) = rrl_resolve_cable_sprites(cache, tbl, RS_COLOR_GRAY, RS_PART_CONSTRUCTOR) else {
+        assert false
+        return
+    }
+    assert rcm_t_approx(rl_con.led_on.v0, 32.0f32 / 512.0f32, RCM_T_EPS)
+    assert rcm_t_approx(rl_con.led_on.v1, 48.0f32 / 512.0f32, RCM_T_EPS)
+
+    // Non-square 512x256 page: a 16x16 square tile is left unsliced even though dv == 2 * du.
+    let rect_manifest: str = "{\"pages\":[{\"index\":0,\"width\":512,\"height\":256}],\"sprites\":[{\"page\":0,\"path\":\"assets/refinedstorage/textures/block/constructor/cutouts/active.png\",\"x\":0,\"y\":0,\"w\":16,\"h\":16}]}"
+    let .Some(rtbl) = RsAtlasUvs.from_manifest_json(rect_manifest) else {
+        assert false
+        return
+    }
+    let .Some(sq_uv) = rtbl.lookup_page0("assets/refinedstorage/textures/block/constructor/cutouts/active.png") else {
+        assert false
+        return
+    }
+    let kept: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(rtbl, sq_uv, RS_PART_CONSTRUCTOR, 0u64)
+    assert rcm_t_approx(kept.v1, 16.0f32 / 256.0f32, RCM_T_EPS)
+
+    // Non-square 256x128 stitched table with set_page0_dims keeps 16x16 frame-0 cutouts unsliced.
+    let st_tbl: RsAtlasUvs = RsAtlasUvs.new()
+    RsAtlasUvs.set_page0_dims(mut st_tbl, 256u32, 128u32)
+    let tile_256x128: mesh.SpriteUv = mesh.SpriteUv.from_px(16u32, 0u32, 16u32, 16u32, 256u32, 128u32)
+    let st_con: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, tile_256x128, RS_PART_CONSTRUCTOR, 0u64)
+    let st_des: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, tile_256x128, RS_PART_DESTRUCTOR, 0u64)
+    assert rcm_t_approx(st_con.v1 - st_con.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
+    assert rcm_t_approx(st_des.v1 - st_des.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
+
+    // Partial zero dimensions must never produce a mixed (w, 1.0) or (1.0, h) aspect ratio.
+    let tall_uv: mesh.SpriteUv = mesh.SpriteUv.new(0.0f32, 0.0f32, 0.05f32, 0.6f32)
+    RsAtlasUvs.set_page0_dims(mut st_tbl, 256u32, 0u32)
+    let unmixed_w: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, tall_uv, RS_PART_CONSTRUCTOR, 0u64)
+    assert rcm_t_approx(unmixed_w.v1, 0.6f32 / 12.0f32, RCM_T_EPS)
+    RsAtlasUvs.set_page0_dims(mut st_tbl, 0u32, 128u32)
+    let sq_unit: mesh.SpriteUv = mesh.SpriteUv.new(0.0f32, 0.0f32, 0.1f32, 0.1f32)
+    let unmixed_h: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, sq_unit, RS_PART_CONSTRUCTOR, 0u64)
+    assert rcm_t_approx(unmixed_h.v1, 0.1f32, RCM_T_EPS)
+
+    // Real rhk_build_vfs_stitched_atlas (256x128) copies 16x16 frame 0 from animated strips
+    // and records (256, 128) so rrl_resolve_cable_sprites does not double-slice them.
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cab_px: Vec<u8> = Vec.filled<u8>(16u64 * 16u64 * 4u64, 0x80u8)
+    let cab_png: Vec<u8> = image.encode_png_rgba8(16u32, 16u32, cab_px.view_of(), false)
+    let brd_px: Vec<u8> = Vec.filled<u8>(16u64 * 16u64 * 4u64, 0xFFu8)
+    let brd_png: Vec<u8> = image.encode_png_rgba8(16u32, 16u32, brd_px.view_of(), false)
+    let con_px: Vec<u8> = Vec.filled<u8>(16u64 * 192u64 * 4u64, 0xFFu8)
+    let con_png: Vec<u8> = image.encode_png_rgba8(16u32, 192u32, con_px.view_of(), false)
+    let des_px: Vec<u8> = Vec.filled<u8>(16u64 * 384u64 * 4u64, 0xFFu8)
+    let des_png: Vec<u8> = image.encode_png_rgba8(16u32, 384u32, des_px.view_of(), false)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.assets.insert(marrow.channel_hash(rs_cable_texture_path(RS_COLOR_DEFAULT_CABLE)), move cab_png)
+        s.assets.insert(marrow.channel_hash(RS_PART_BORDER_TEXTURE_PATH), move brd_png)
+        s.assets.insert(marrow.channel_hash("assets/refinedstorage/textures/block/constructor/cutouts/active.png"), move con_png)
+        s.assets.insert(marrow.channel_hash("assets/refinedstorage/textures/block/destructor/cutouts/active.png"), move des_png)
+    })
+    provide { marrow.SimHost(sim) } {
+        let .Some(pair) = rhk_build_vfs_stitched_atlas(cache, 1_048_576u64) else {
+            assert false
+            return
+        }
+        let vfs_tbl: RsAtlasUvs = pair.0
+        assert pair.1 != 0u32
+        assert vfs_tbl.lookup_page0("assets/refinedstorage/textures/block/constructor/cutouts/active.png").is_some()
+        assert vfs_tbl.lookup_page0("assets/refinedstorage/textures/block/destructor/cutouts/active.png").is_some()
+        let .Some(vfs_con) = rrl_resolve_cable_sprites(cache, vfs_tbl, RS_COLOR_GRAY, RS_PART_CONSTRUCTOR) else {
+            assert false
+            return
+        }
+        let .Some(vfs_des) = rrl_resolve_cable_sprites(cache, vfs_tbl, RS_COLOR_GRAY, RS_PART_DESTRUCTOR) else {
+            assert false
+            return
+        }
+        assert rcm_t_approx(vfs_con.led_on.v1 - vfs_con.led_on.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
+        assert rcm_t_approx(vfs_des.led_on.v1 - vfs_des.led_on.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
     }
 }

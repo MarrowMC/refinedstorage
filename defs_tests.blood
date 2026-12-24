@@ -388,6 +388,11 @@ test "rs_defs_all_22_dyed_families_and_16_uncolored_blocks" {
     assert cre_ctrl_item.rarity == content.RARITY_EPIC
     assert (cre_ctrl_item.flags & content.ITEM_GLINT) != 0u32
 
+    let pgrid_blk: content.BlockDef = rd_test_expect_block(bytes, "portable_grid")
+    assert pgrid_blk.state_bits == content.STATE_FACING
+    let cpgrid_blk: content.BlockDef = rd_test_expect_block(bytes, "creative_portable_grid")
+    assert cpgrid_blk.state_bits == content.STATE_FACING
+
     let pgrid_item: content.ItemDef = rd_test_expect_item(bytes, "portable_grid")
     assert pgrid_item.max_stack == 1u16
     assert pgrid_item.energy_cap == RS_HANDHELD_ENERGY_CAPACITY
@@ -503,8 +508,10 @@ test "rs_defs_key_items_tabs_sounds_and_state_props" {
     assert rd_test_expect_item(bytes, "creative_wireless_network_monitor").rarity == content.RARITY_EPIC
     assert (rd_test_expect_item(bytes, "debug_stick").flags & content.ITEM_GLINT) != 0u32
 
-    assert content.find_creative_tab(bytes, rs_id_hash("general")) is .Some(_)
-    assert content.find_creative_tab(bytes, rs_id_hash("colored")) is .Some(_)
+    let .Some(tab_gen) = content.find_creative_tab(bytes, rs_id_hash("general")) else { assert false; return }
+    assert std.slice.eq(content.read_str(bytes, tab_gen.title_off, tab_gen.title_len), "mod.refinedstorage")
+    let .Some(tab_col) = content.find_creative_tab(bytes, rs_id_hash("colored")) else { assert false; return }
+    assert std.slice.eq(content.read_str(bytes, tab_col.title_off, tab_col.title_len), "mod.refinedstorage.colorized")
     assert content.find_sound(bytes, rs_id_hash("wrench")) is .Some(_)
     assert content.find_state_prop(bytes, rs_id_hash("active")) is .Some(_)
     assert content.find_state_prop(bytes, rs_id_hash("direction")) is .Some(_)
@@ -921,8 +928,10 @@ test "rs_defs_handheld_energy_and_blockstate_variant_count" {
         total_variants += rd_test_effective_block_variants(bytes, bd)
         i += 1u32
     }
-    // 4,830 + 17 (disk_drive + 16 disk_interface) * (4 - 1) = 4,881.
-    assert total_variants == 4_881u32
+    // 4,830 + 17 (disk_drive + 16 disk_interface) * (4 - 1) + 2 (portable_grid + creative_portable_grid) * (8 - 2) = 4,893.
+    assert total_variants == 4_893u32
+    assert rd_test_effective_block_variants(bytes, rd_test_expect_block(bytes, "portable_grid")) == 8u32
+    assert rd_test_effective_block_variants(bytes, rd_test_expect_block(bytes, "creative_portable_grid")) == 8u32
     assert rd_test_effective_block_variants(bytes, rd_test_expect_block(bytes, "security_manager")) == 8u32
     assert rd_test_effective_block_variants(bytes, rd_test_expect_block(bytes, "red_security_manager")) == 8u32
     assert rd_test_effective_block_variants(bytes, rd_test_expect_block(bytes, "controller")) == 4u32

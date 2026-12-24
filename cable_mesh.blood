@@ -198,6 +198,9 @@ pub struct RsAtlasEntry {
 /// `RsAtlasEntry` rects parsed from `marrow/atlas_manifest.json` inside an imported `.clot`.
 pub struct RsAtlasUvs {
     priv entries: Map<str, RsAtlasEntry>
+    priv page0_asset: str
+    priv page0_w: u32
+    priv page0_h: u32
 }
 
 /// Resolved normalized atlas `mesh.SpriteUv` rectangles for one dyed Refined Storage 2
@@ -474,7 +477,29 @@ pub fn rs_storage_monitor_texture_path() -> str {
 pub fn RsAtlasUvs.new() -> RsAtlasUvs {
     RsAtlasUvs {
         entries: Map.new<str, RsAtlasEntry>()
+        page0_asset: ""
+        page0_w: 0u32
+        page0_h: 0u32
     }
+}
+
+/// Records the pixel dimensions of atlas page `0` so `slice_active_strip_uv` uses
+/// the true pixel aspect ratio on non-square stitched atlases. Both `width` and
+/// `height` must be non-zero; otherwise both are reset to `0`.
+pub fn RsAtlasUvs.set_page0_dims(mut table: RsAtlasUvs, width: u32, height: u32) {
+    if width > 0u32 && height > 0u32 {
+        table.page0_w = width
+        table.page0_h = height
+    } else {
+        table.page0_w = 0u32
+        table.page0_h = 0u32
+    }
+}
+
+/// Returns the VFS asset path declared by `pages[0].asset` (or the page with
+/// `index == 0`) in the parsed atlas manifest, or `""` when omitted.
+pub fn RsAtlasUvs.page0_asset(table: RsAtlasUvs) -> str {
+    table.page0_asset.clone()
 }
 
 /// Returns the number of resolved sprites stored in `table`.
@@ -515,6 +540,45 @@ pub fn RsAtlasUvs.lookup(table: RsAtlasUvs, path: str) -> Option<mesh.SpriteUv> 
         .Some(e) => .Some(e.uv),
         .None => .None,
     }
+}
+
+/// Looks up the normalized `mesh.SpriteUv` rectangle for `path` only when it is
+/// stitched onto page `0` (the bound `atlas_main.png` texture). Returns `.None`
+/// for missing sprites, non-zero atlas pages, and `RS_ATLAS_PAGE_STANDALONE`.
+pub fn RsAtlasUvs.lookup_page0(table: RsAtlasUvs, path: str) -> Option<mesh.SpriteUv> {
+    match RsAtlasUvs.lookup_entry(table, path) {
+        .Some(e) if e.page == 0u32 => .Some(e.uv),
+        _ => .None,
+    }
+}
+
+/// Slices a page-0 active cutout sprite UV via `rs_part_active_frame_uv` when it
+/// is packed as a full vertical animation strip (for example `16x192`
+/// `constructor/cutouts/active.png`), leaving already-square single-frame tiles unchanged.
+@budget(max_heap_allocs: 0)
+pub fn RsAtlasUvs.slice_active_strip_uv(
+    table: RsAtlasUvs,
+    uv: mesh.SpriteUv,
+    part_kind: u8,
+    tick: u64,
+) -> mesh.SpriteUv {
+    if part_kind != RS_PART_CONSTRUCTOR && part_kind != RS_PART_DESTRUCTOR {
+        return uv
+    }
+    let du: f32 = uv.u1 - uv.u0
+    let dv: f32 = uv.v1 - uv.v0
+    if du <= 0.0f32 || dv <= 0.0f32 {
+        return uv
+    }
+    let (pw, ph): (f32, f32) = if table.page0_w > 0u32 && table.page0_h > 0u32 {
+        (table.page0_w.to_f32(), table.page0_h.to_f32())
+    } else {
+        (1.0f32, 1.0f32)
+    }
+    if dv * ph > du * pw * 1.5f32 {
+        return rs_part_active_frame_uv(uv, part_kind, tick)
+    }
+    uv
 }
 
 priv fn rcm_valid_uv_unit(u0: f32, v0: f32, u1: f32, v1: f32) -> bool {
@@ -618,7 +682,11 @@ priv fn rcm_parse_standalone_obj(el: std.json.Cursor) -> Option<(str, RsAtlasEnt
         if el.kind()? != .Object {
             return .None
         }
-        let .Some(path) = el.opt_str("path")? else { return .None }
+        let path_o: Option<str> = match el.opt_str("path")? {
+            .Some(p) => .Some(move p),
+            .None => el.opt_str("asset")?,
+        }
+        let .Some(path) = path_o else { return .None }
         if path.len() == 0u64 || path.len() > RCM_MAX_ATLAS_PATH_BYTES {
             return .None
         }
@@ -659,6 +727,7 @@ priv fn rcm_parse_manifest_inner(raw: [u8]) -> Option<RsAtlasUvs> fails { std.js
     if rw_o is .Some(rw) && rh_o is .Some(rh) && rw > 0u64 && rh > 0u64 && rw <= RCM_U32_MAX_U64 && rh <= RCM_U32_MAX_U64 {
         page_dims[0u64] = (rw.to_u32(), rh.to_u32())
     }
+    let page0_asset: str = ""
     if root.opt_field("pages")? is .Some(pages_cur) {
         if pages_cur.kind()? == .Array {
             let it: std.json.Cursor = pages_cur
@@ -669,6 +738,13 @@ priv fn rcm_parse_manifest_inner(raw: [u8]) -> Option<RsAtlasUvs> fails { std.js
                     .Some(el) => {
                         if rcm_parse_page_dims(el, pi) is .Some((pidx, pw, ph)) {
                             page_dims[pidx] = (pw, ph)
+                            if pidx == 0u64 && page0_asset.len() == 0u64 {
+                                if el.opt_str("asset")? is .Some(ap) {
+                                    if ap.len() > 0u64 && ap.len() <= RCM_MAX_ATLAS_PATH_BYTES {
+                                        page0_asset = move ap
+                                    }
+                                }
+                            }
                         }
                     },
                 }
@@ -677,6 +753,9 @@ priv fn rcm_parse_manifest_inner(raw: [u8]) -> Option<RsAtlasUvs> fails { std.js
         }
     }
     let table: RsAtlasUvs = RsAtlasUvs.new()
+    table.page0_asset = move page0_asset
+    table.page0_w = page_dims[0u64].0
+    table.page0_h = page_dims[0u64].1
     if root.opt_field("sprites")? is .Some(sp_cur) {
         if sp_cur.kind()? == .Array {
             let it: std.json.Cursor = sp_cur
@@ -764,31 +843,40 @@ priv fn rcm_lookup_or(table: RsAtlasUvs, path: str, fallback: mesh.SpriteUv) -> 
     if path.len() == 0u64 {
         return fallback
     }
-    match RsAtlasUvs.lookup(table, path) {
+    match RsAtlasUvs.lookup_page0(table, path) {
         .Some(uv) => uv,
         .None => fallback,
     }
 }
 
 /// Resolves the `RsCableSprites` bundle for `dye` (`0..16`) and `part_kind` (`0..=5`)
-/// from `table`.
+/// from page `0` of `table` so standalone or secondary-page sprites never sample
+/// unrelated texels out of `atlas_main.png`.
 ///
 /// Returns `.None` when the required cable texture (or the required bus chassis texture
-/// for `part_kind in 1..=5`) is absent from `table`. Optional dyed cutouts and active/inactive
-/// LED textures fall back to their parent chassis or cable sprite.
+/// for `part_kind in 1..=5`) is absent from page `0`. Optional dyed cutouts and active/inactive
+/// LED textures fall back to their stitched inactive, chassis, or cable sprite.
 pub fn RsAtlasUvs.cable_sprites(table: RsAtlasUvs, dye: u8, part_kind: u8) -> Option<RsCableSprites> {
-    let .Some(cable_uv) = RsAtlasUvs.lookup(table, rs_cable_texture_path(dye)) else {
+    let .Some(cable_uv) = RsAtlasUvs.lookup_page0(table, rs_cable_texture_path(dye)) else {
         return .None
     }
     if part_kind < RS_PART_IMPORTER || part_kind > RS_PART_DESTRUCTOR {
         return .Some(RsCableSprites.uniform(cable_uv))
     }
-    let .Some(chassis_uv) = RsAtlasUvs.lookup(table, rs_part_base_texture_path(part_kind)) else {
+    let .Some(chassis_uv) = RsAtlasUvs.lookup_page0(table, rs_part_base_texture_path(part_kind)) else {
         return .None
     }
     let accent_uv: mesh.SpriteUv = rcm_lookup_or(table, rs_part_cutout_texture_path(part_kind, dye), cable_uv)
     let led_off_uv: mesh.SpriteUv = rcm_lookup_or(table, rs_part_inactive_texture_path(part_kind), chassis_uv)
-    let led_on_uv: mesh.SpriteUv = rcm_lookup_or(table, rs_part_active_texture_path(part_kind), chassis_uv)
+    let act_path: str = rs_part_active_texture_path(part_kind)
+    let led_on_uv: mesh.SpriteUv = if act_path.len() > 0u64 {
+        match RsAtlasUvs.lookup_page0(table, act_path) {
+            .Some(raw_uv) => RsAtlasUvs.slice_active_strip_uv(table, raw_uv, part_kind, 0u64),
+            .None => led_off_uv,
+        }
+    } else {
+        led_off_uv
+    }
     .Some(RsCableSprites.new(cable_uv, chassis_uv, accent_uv, led_off_uv, led_on_uv))
 }
 

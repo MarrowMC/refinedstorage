@@ -1832,6 +1832,14 @@ test "rs_live_hooks_crafter_6mode_acm_clicks_portable_refcount_and_color_masks" 
             prev_esc_down: false
             esc_tap_consumed: false
             esc_tap_consumed_frame: 0u64
+            prev_e_down: false
+            e_tap_consumed: false
+            e_tap_consumed_frame: 0u64
+            pending_srv_close: false
+            pending_srv_clear_grid: 0u8
+            pending_srv_open_handheld: 0u8
+            pending_srv_inv_sync: .None
+            pending_gpu_release: false
             active_handheld_pid: 1u32
             active_handheld_hand: 0u8
             active_handheld_item_hash: pg_hash
@@ -2034,6 +2042,14 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         prev_esc_down: false
         esc_tap_consumed: false
         esc_tap_consumed_frame: 0u64
+        prev_e_down: false
+        e_tap_consumed: false
+        e_tap_consumed_frame: 0u64
+        pending_srv_close: false
+        pending_srv_clear_grid: 0u8
+        pending_srv_open_handheld: 0u8
+        pending_srv_inv_sync: .None
+        pending_gpu_release: false
         active_handheld_pid: 1u32
         active_handheld_hand: 0u8
         active_handheld_item_hash: pg_hash
@@ -8123,7 +8139,8 @@ test "rs_live_hooks_portbus_raw_stock_tag28_roundtrip_and_hydration" {
         }
         assert marrow.Save.save_blob(rhk_world_blob_key(), bad_env.view_of())
         assert !on_world_load()
-        assert !rs_live_state_snapshot().present
+        assert !rs_live_state_snapshot().has_world
+        assert !on_world_save()
 
         // Duplicate tag 28 also fails cleanly.
         let dup_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(empty_tlv.len() + 80u64)
@@ -8141,7 +8158,8 @@ test "rs_live_hooks_portbus_raw_stock_tag28_roundtrip_and_hydration" {
         }
         assert marrow.Save.save_blob(rhk_world_blob_key(), dup_env.view_of())
         assert !on_world_load()
-        assert !rs_live_state_snapshot().present
+        assert !rs_live_state_snapshot().has_world
+        assert !on_world_save()
     }
 }
 
