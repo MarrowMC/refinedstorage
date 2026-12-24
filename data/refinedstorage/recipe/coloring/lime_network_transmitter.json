@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_network_transmitter_dye",
+  "input": "#refinedstorage:network_transmitters",
+  "material": "#c:dyes/lime",
+  "result": {
+    "id": "refinedstorage:lime_network_transmitter"
+  }
+}

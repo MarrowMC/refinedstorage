@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_detector_dye",
+  "input": "#refinedstorage:detectors",
+  "material": "#c:dyes/green",
+  "result": {
+    "id": "refinedstorage:green_detector"
+  }
+}

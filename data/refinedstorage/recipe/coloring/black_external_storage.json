@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_external_storage_dye",
+  "input": "#refinedstorage:external_storages",
+  "material": "#c:dyes/black",
+  "result": {
+    "id": "refinedstorage:black_external_storage"
+  }
+}

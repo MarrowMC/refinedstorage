@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_importer_dye",
+  "input": "#refinedstorage:importers",
+  "material": "#c:dyes/white",
+  "result": {
+    "id": "refinedstorage:white_importer"
+  }
+}

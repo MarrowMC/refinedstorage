@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_autocrafter_dye",
+  "input": "#refinedstorage:autocrafters",
+  "material": "#c:dyes/pink",
+  "result": {
+    "id": "refinedstorage:pink_autocrafter"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_importer_dye",
+  "input": "#refinedstorage:importers",
+  "material": "#c:dyes/yellow",
+  "result": {
+    "id": "refinedstorage:yellow_importer"
+  }
+}

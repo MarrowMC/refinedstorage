@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_autocrafter_dye",
+  "input": "#refinedstorage:autocrafters",
+  "material": "#c:dyes/green",
+  "result": {
+    "id": "refinedstorage:green_autocrafter"
+  }
+}

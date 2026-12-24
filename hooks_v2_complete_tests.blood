@@ -1396,6 +1396,13 @@ test "rs_264_fix_state_meta_and_attached_face_placement" {
         assert rhc_place_live(sim, 2i32, 64i32, 1i32, world_pool.FACE_SOUTH, "external_storage", 52u32, south_meta)
         // Without a valid clicked face (255), falls back to stateMeta.
         assert rhc_place_live(sim, 3i32, 64i32, 1i32, 255u8, "importer", 50u32, world_pool.FACE_EAST.to_u32() << 8u32)
+        // Clicking a floor's top face (FACE_UP=1) yields FACING=DOWN (state_meta=0) for
+        // detector, wireless_transmitter, and autocrafter instead of falling back to FACE_UP.
+        assert rhc_place_live(sim, 4i32, 64i32, 1i32, world_pool.FACE_UP, "detector", 53u32, 0u32)
+        assert rhc_place_live(sim, 5i32, 64i32, 1i32, world_pool.FACE_UP, "wireless_transmitter", 54u32, 0u32)
+        assert rhc_place_live(sim, 6i32, 64i32, 1i32, world_pool.FACE_UP, "autocrafter", 55u32, 0u32)
+        assert rhc_place_live(sim, 7i32, 64i32, 1i32, world_pool.FACE_SOUTH, "red_detector", 56u32, world_pool.FACE_NORTH.to_u32() << 8u32)
+        assert rhc_place_live(sim, 8i32, 64i32, 1i32, world_pool.FACE_SOUTH, "red_wireless_transmitter", 57u32, world_pool.FACE_NORTH.to_u32() << 8u32)
 
         match rhk_try_claim_existing() {
             .Ready { handle, persisted, slot } => {
@@ -1404,6 +1411,11 @@ test "rs_264_fix_state_meta_and_attached_face_placement" {
                 assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 1i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_NORTH
                 assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 2i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_NORTH
                 assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 3i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_EAST
+                assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 4i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_DOWN
+                assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_DOWN
+                assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 6i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_DOWN
+                assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 7i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_NORTH
+                assert bv.state.world.nodes.facings[(rs_find_node_at(bv.state.world.nodes, RHC_DIM, 8i32, 64i32, 1i32) ?? 0u32).to_u64()] == world_pool.FACE_NORTH
                 rhk_release_live_box(handle, persisted, move bv)
             }
             _ => assert false,

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_wireless_transmitter_dye",
+  "input": "#refinedstorage:wireless_transmitters",
+  "material": "#c:dyes/magenta",
+  "result": {
+    "id": "refinedstorage:magenta_wireless_transmitter"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_security_manager_dye",
+  "input": "#refinedstorage:security_managers",
+  "material": "#c:dyes/black",
+  "result": {
+    "id": "refinedstorage:black_security_manager"
+  }
+}

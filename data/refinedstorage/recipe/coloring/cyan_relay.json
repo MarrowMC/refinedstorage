@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_relay_dye",
+  "input": "#refinedstorage:relays",
+  "material": "#c:dyes/cyan",
+  "result": {
+    "id": "refinedstorage:cyan_relay"
+  }
+}

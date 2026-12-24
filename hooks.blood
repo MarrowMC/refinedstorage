@@ -8783,6 +8783,8 @@ priv fn rhk_base_id_attaches_to_clicked_face(base_id: u32) -> bool {
     base_id == RS_IMPORTER
         || base_id == RS_EXPORTER
         || base_id == RS_EXTERNAL_STORAGE
+        || base_id == RS_DETECTOR
+        || base_id == RS_WIRELESS_TRANSMITTER
         || base_id == RS_CRAFTER
 }
 
