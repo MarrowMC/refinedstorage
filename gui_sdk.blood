@@ -413,6 +413,10 @@ pub struct RsGuiSdkUiState {
     pub grid_autofocus_screen_id: u32
     /// Per-open `ScreenSession.screen_id` observed when Grid search auto-focus was evaluated (`0` when none).
     pub grid_autofocus_session_id: u32
+    /// `true` when the `focus_search_bar` keybind requested focusing the active search box on the next frame.
+    pub pending_focus_search: bool
+    /// `true` when any Refined Storage text input held keyboard focus on the last rendered frame.
+    pub text_input_focused: bool
     /// `true` when the last frame requested a JEI `[+]` recipe transfer.
     pub jei_transfer_pending: bool
     /// Pending JEI recipe category identifier to publish via `marrow.Save.cfg_set("jei.open_category", ...)`.
@@ -508,6 +512,8 @@ pub fn RsGuiSdkUiState.new() -> RsGuiSdkUiState {
         last_screen_id: 0u32
         grid_autofocus_screen_id: 0u32
         grid_autofocus_session_id: 0u32
+        pending_focus_search: false
+        text_input_focused: false
         jei_transfer_pending: false
         pending_jei_category: ""
         pending_close_screen: false
@@ -2296,9 +2302,14 @@ priv fn rgs_search_mode_label(mode: RsSearchMode) -> str {
 }
 
 priv const RGS_GRID_SEARCH_QUALIFIED_ID: str = "mod:refinedstorage/grid_search"
+priv const RGS_ACM_SEARCH_QUALIFIED_ID: str = "mod:refinedstorage/acm_search"
 
 priv fn rgs_grid_search_focus_id() -> u64 {
     prim.id_hash_full(RGS_GRID_SEARCH_QUALIFIED_ID)
+}
+
+priv fn rgs_acm_search_focus_id() -> u64 {
+    prim.id_hash_full(RGS_ACM_SEARCH_QUALIFIED_ID)
 }
 
 priv fn rgs_search_mode_is_synced(mode: RsSearchMode) -> bool {
@@ -2891,13 +2902,19 @@ priv fn rgs_render_grid_screen(
         || (grid_sess_id != 0u32 && ui_st.grid_autofocus_session_id != grid_sess_id)
     ui_st.grid_autofocus_screen_id = grid_eff_id
     ui_st.grid_autofocus_session_id = grid_sess_id
-    if grid_just_opened && rgs_search_mode_is_auto(st.grid_search_mode) {
+    let want_search_focus: bool = (grid_just_opened && rgs_search_mode_is_auto(st.grid_search_mode))
+        || ui_st.pending_focus_search
+    if want_search_focus {
+        ui_st.pending_focus_search = false
         marrow.Ui.set_focus(rgs_grid_search_focus_id())
     }
     let cur_q: str = if portable { st.portable_grid_state.search_query } else { st.grid.query }
     let search_ph: str = if used_sheet { "@mod #tag" } else { "@mod #tag $$tip" }
     let search_rim: u32 = if jei_synced { RGS_COL_JEI_GOLD } else { 0u32 }
     let edit: marrow.InputResult = rgs_text_box("grid_search", cur_q, search_ph, 256u32, search_r, dark, search_rim, used_sheet)
+    if edit.focused || want_search_focus {
+        ui_st.text_input_focused = true
+    }
     if edit.right_clicked && cur_q.len() > 0u64 {
         if portable {
             ui_st.pending_portable_query = ""
@@ -4371,6 +4388,9 @@ priv fn rgs_render_detector(
     let amt_r: marrow.Rect = marrow.rect(px + 86.0f32, py + 24.0f32, 68.0f32, 14.0f32)
     let cur_txt: str = if ds.threshold_text.len() > 0u64 { ds.threshold_text } else { "${ds.threshold}" }
     let edit: marrow.InputResult = rgs_text_box("det_amount", cur_txt, "0", 16u32, amt_r, dark, 0u32, false)
+    if edit.focused {
+        ui_st.text_input_focused = true
+    }
     if edit.changed {
         ui_st.pending_detector_text = edit.value.clone()
         ui_st.pending_detector_dirty = true
@@ -4698,6 +4718,9 @@ priv fn rgs_render_autocrafter(
     // Custom name input.
     let name_r: marrow.Rect = marrow.rect(px + 8.0f32, py + 19.0f32, 162.0f32, 14.0f32)
     let edit: marrow.InputResult = rgs_text_box("crf_name", cs.custom_name, "Autocrafter", 64u32, name_r, dark, 0u32, false)
+    if edit.focused {
+        ui_st.text_input_focused = true
+    }
     if edit.changed {
         ui_st.pending_crafter_name = edit.value.clone()
         ui_st.pending_crafter_dirty = true
@@ -4752,7 +4775,15 @@ priv fn rgs_render_autocrafter_manager(
 
     // Search bar.
     let sr: marrow.Rect = marrow.rect(px + 8.0f32, py + 19.0f32, 162.0f32, 12.0f32)
+    let want_acm_focus: bool = ui_st.pending_focus_search
+    if want_acm_focus {
+        ui_st.pending_focus_search = false
+        marrow.Ui.set_focus(rgs_acm_search_focus_id())
+    }
     let edit: marrow.InputResult = rgs_text_box("acm_search", acm.search_query, "Search crafters...", 64u32, sr, dark, 0u32, false)
+    if edit.focused || want_acm_focus {
+        ui_st.text_input_focused = true
+    }
     if edit.right_clicked && acm.search_query.len() > 0u64 {
         ui_st.pending_acm_query = ""
         ui_st.pending_acm_dirty = true
@@ -4907,6 +4938,7 @@ pub fn rs_gui_sdk_render(st: RsLiveState, mut ui_st: RsGuiSdkUiState) -> RsGuiSd
     ui_st.last_emitted_slots = 0u32
     ui_st.pending_jei_category = ""
     ui_st.pending_close_screen = false
+    ui_st.text_input_focused = false
     ui_st.pending_search_dirty = false
     ui_st.pending_detector_dirty = false
     ui_st.pending_crafter_dirty = false
@@ -4925,6 +4957,11 @@ pub fn rs_gui_sdk_render(st: RsLiveState, mut ui_st: RsGuiSdkUiState) -> RsGuiSd
     if !is_grid_screen {
         ui_st.grid_autofocus_screen_id = 0u32
         ui_st.grid_autofocus_session_id = 0u32
+    }
+    let has_search_bar: bool = ui_st.overlay == RsGuiSdkOverlay.None
+        && (is_grid_screen || st.active_screen == RsActiveScreen.AutocrafterManager)
+    if !has_search_bar {
+        ui_st.pending_focus_search = false
     }
 
     let eff_id: u32 = if ui_st.overlay != RsGuiSdkOverlay.None {

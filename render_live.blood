@@ -1247,7 +1247,7 @@ priv fn rrl_empty_built() -> RrlBuiltMeta {
 }
 
 priv fn rrl_lookup_or_empty(atlas: RsAtlasUvs, path: str) -> mesh.SpriteUv {
-    match RsAtlasUvs.lookup(atlas, path) {
+    match RsAtlasUvs.lookup_page0(atlas, path) {
         .Some(uv) => uv,
         .None => rrl_empty_uv(),
     }
@@ -1422,7 +1422,7 @@ priv fn rrl_find_wireless_creative(
 
 
 priv fn rrl_lookup_or(atlas: RsAtlasUvs, path: str, fallback: mesh.SpriteUv) -> mesh.SpriteUv {
-    match RsAtlasUvs.lookup(atlas, path) {
+    match RsAtlasUvs.lookup_page0(atlas, path) {
         .Some(uv) => uv,
         .None => fallback,
     }
@@ -1438,12 +1438,12 @@ priv fn rrl_resolve_cable_sprites(
     if lookup_dye >= cache.cable_paths.len() {
         return .None
     }
-    let cable_uv: mesh.SpriteUv = match RsAtlasUvs.lookup(atlas, cache.cable_paths[lookup_dye]) {
+    let cable_uv: mesh.SpriteUv = match RsAtlasUvs.lookup_page0(atlas, cache.cable_paths[lookup_dye]) {
         .Some(uv) => uv,
         .None => {
             let def_dye: u64 = RS_COLOR_DEFAULT_CABLE.to_u64()
             if lookup_dye != def_dye && def_dye < cache.cable_paths.len() {
-                match RsAtlasUvs.lookup(atlas, cache.cable_paths[def_dye]) {
+                match RsAtlasUvs.lookup_page0(atlas, cache.cable_paths[def_dye]) {
                     .Some(duv) => duv,
                     .None => return .None,
                 }
@@ -1459,15 +1459,18 @@ priv fn rrl_resolve_cable_sprites(
     if pi >= cache.part_base_paths.len() {
         return .None
     }
-    let .Some(chassis_uv) = RsAtlasUvs.lookup(atlas, cache.part_base_paths[pi]) else {
+    let .Some(chassis_uv) = RsAtlasUvs.lookup_page0(atlas, cache.part_base_paths[pi]) else {
         return .None
     }
     let accent_uv: mesh.SpriteUv = rrl_lookup_or(atlas, cache.part_cutout_paths[pi * 16u64 + lookup_dye], cable_uv)
     let led_off_uv: mesh.SpriteUv = rrl_lookup_or(atlas, cache.part_inactive_paths[pi], chassis_uv)
     let led_on_uv: mesh.SpriteUv = if cache.part_active_paths[pi].len() > 0u64 {
-        rrl_lookup_or(atlas, cache.part_active_paths[pi], chassis_uv)
+        match RsAtlasUvs.lookup_page0(atlas, cache.part_active_paths[pi]) {
+            .Some(raw_uv) => RsAtlasUvs.slice_active_strip_uv(atlas, raw_uv, part_kind, 0u64),
+            .None => led_off_uv,
+        }
     } else {
-        chassis_uv
+        led_off_uv
     }
     .Some(RsCableSprites.new(cable_uv, chassis_uv, accent_uv, led_off_uv, led_on_uv))
 }

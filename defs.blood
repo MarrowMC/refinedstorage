@@ -631,7 +631,7 @@ priv fn rd_portable_grid_spec(rarity: u8, item_flags: u32, energy_cap: u64) -> R
         tool_kind_mask: content.TOOL_PICKAXE
         render_layer: content.RENDER_CUTOUT
         flags: content.BLK_REQUIRES_TOOL | content.BLK_WATERLOGGABLE | content.BLK_SUB_BOX_SHAPE
-        state_bits: 0u16
+        state_bits: content.STATE_FACING
         item_max_stack: 1u16
         item_rarity: rarity
         item_flags: item_flags
@@ -1113,7 +1113,7 @@ priv fn rd_register_meta(mut b: content.ContentPackBuilder) {
         mut b,
         RS_MOD_ID,
         "general",
-        "itemGroup.refinedstorage.general",
+        "mod.refinedstorage",
         content.CreativeTabDef {
             id_hash: 0u64
             name_off: 0u32
@@ -1129,7 +1129,7 @@ priv fn rd_register_meta(mut b: content.ContentPackBuilder) {
         mut b,
         RS_MOD_ID,
         "colored",
-        "itemGroup.refinedstorage.colored",
+        "mod.refinedstorage.colorized",
         content.CreativeTabDef {
             id_hash: 0u64
             name_off: 0u32
