@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_constructor_dye",
+  "input": "#refinedstorage:constructors",
+  "material": "#c:dyes/green",
+  "result": {
+    "id": "refinedstorage:green_constructor"
+  }
+}

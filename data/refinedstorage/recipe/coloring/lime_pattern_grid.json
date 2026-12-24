@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_pattern_grid_dye",
+  "input": "#refinedstorage:pattern_grids",
+  "material": "#c:dyes/lime",
+  "result": {
+    "id": "refinedstorage:lime_pattern_grid"
+  }
+}

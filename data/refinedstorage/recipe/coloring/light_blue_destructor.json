@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_destructor_dye",
+  "input": "#refinedstorage:destructors",
+  "material": "#c:dyes/light_blue",
+  "result": {
+    "id": "refinedstorage:light_blue_destructor"
+  }
+}

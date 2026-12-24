@@ -98,6 +98,8 @@ priv fn rd_test_check_dyed_family(raw: [u8], family: str, base_id: u32, default_
     let prefixed_default: str = "${rs_color_name(default_color)}_${family}"
     assert content.find_block(raw, rs_id_hash(prefixed_default)) is .None
     assert content.find_item(raw, rs_id_hash(prefixed_default)) is .None
+    let .Some(gen_idx) = content.find_index(raw, content.TBL_CREATIVE_TAB, rs_id_hash(RS_TAB_GENERAL_PATH)) else { assert false; return }
+    let .Some(col_idx) = content.find_index(raw, content.TBL_CREATIVE_TAB, rs_id_hash(RS_TAB_COLORED_PATH)) else { assert false; return }
 
     let color: u8 = 0u8
     while color < RS_COLOR_COUNT {
@@ -114,9 +116,9 @@ priv fn rd_test_check_dyed_family(raw: [u8], family: str, base_id: u32, default_
         assert it.model_id == key
         if color == default_color {
             assert path == family
-            assert it.tab_id == RS_TAB_GENERAL
+            assert it.tab_id == gen_idx
         } else {
-            assert it.tab_id == RS_TAB_COLORED
+            assert it.tab_id == col_idx
         }
         color += 1u8
     }
@@ -313,6 +315,7 @@ test "rs_defs_all_22_dyed_families_and_16_uncolored_blocks" {
         "4096b_fluid_storage_block",
         "creative_fluid_storage_block",
     ]
+    let .Some(gen_idx) = content.find_index(bytes, content.TBL_CREATIVE_TAB, rs_id_hash(RS_TAB_GENERAL_PATH)) else { assert false; return }
     let i: u64 = 0u64
     while i < uncolored.len() {
         let p: str = uncolored[i]
@@ -320,7 +323,7 @@ test "rs_defs_all_22_dyed_families_and_16_uncolored_blocks" {
         assert bd.model_id == content.canonical_fold_id28(content.CanonicalKey.block(RS_MOD_ID, p).id_hash)
         let it: content.ItemDef = rd_test_expect_item(bytes, p)
         assert it.category == content.ITEM_BLOCK_ITEM
-        assert it.tab_id == RS_TAB_GENERAL
+        assert it.tab_id == gen_idx
         i += 1u64
     }
 
@@ -1465,4 +1468,232 @@ test "rs_mtlv_components_round_trip_and_backward_compat" {
     let bad_raw: Vec<u8> = save.SaveWriter.finish(move bad_w)
     let bad_res: Result<RsLiveState, save.SaveError> = try decode_rs_mtlv(bad_raw.view_of())
     assert bad_res is .Err { error: save.SaveError.BadHeader }
+}
+
+priv fn rd_test_dummy_item(model_id: u32, tab_id: u32) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        max_stack: 64u16
+        durability: 0u32
+        rarity: content.RARITY_COMMON
+        category: content.ITEM_PLAIN
+        attack_dmg: 0.0f32
+        attack_speed: 0.0f32
+        mining_speed: 0.0f32
+        harvest_tier: 0u8
+        enchantability: 0u16
+        armor_slot: content.ARMOR_NONE
+        armor_pts: 0.0f32
+        toughness: 0.0f32
+        knockback_res: 0.0f32
+        energy_cap: 0u64
+        nutrition: 0u16
+        saturation: 0.0f32
+        flags: 0u32
+        block_id: 0u32
+        model_id: model_id
+        tab_id: tab_id
+    }
+}
+
+priv fn rd_test_dummy_tab(sort_order: u16) -> content.CreativeTabDef {
+    content.CreativeTabDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        title_off: 0u32
+        title_len: 0u32
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE
+        sort_order: sort_order
+        flags: 0u16
+    }
+}
+
+priv fn rd_test_assert_tab_icon(raw: [u8], tab_ns: str, tab_path: str, icon_ns: str, icon_path: str) {
+    let .Some(ct) = content.find_creative_tab(raw, content.id_hash(tab_ns, tab_path)) else { assert false; return }
+    assert ct.icon_item_id != content.CREATIVE_TAB_ICON_NONE
+    let .Some(want_idx) = content.find_index(raw, content.TBL_ITEM, content.id_hash(icon_ns, icon_path)) else { assert false; return }
+    assert ct.icon_item_id == want_idx
+    let .Some(icon_it) = content.item_at(raw, ct.icon_item_id) else { assert false; return }
+    let want_name: str = "${icon_ns}:${icon_path}"
+    assert std.slice.eq(content.read_str(raw, icon_it.name_off, icon_it.name_len), want_name)
+}
+
+priv fn rd_test_assert_rs_creative_tabs(raw: [u8]) -> (u32, u32, u32, u32) {
+    let gen_h: u64 = rs_id_hash(RS_TAB_GENERAL_PATH)
+    let col_h: u64 = rs_id_hash(RS_TAB_COLORED_PATH)
+    let .Some(gen_idx) = content.find_index(raw, content.TBL_CREATIVE_TAB, gen_h) else { assert false; return (0u32, 0u32, 0u32, 0u32) }
+    let .Some(col_idx) = content.find_index(raw, content.TBL_CREATIVE_TAB, col_h) else { assert false; return (0u32, 0u32, 0u32, 0u32) }
+    assert gen_idx != col_idx
+
+    let .Some(tab_gen) = content.creative_tab_at(raw, gen_idx) else { assert false; return (0u32, 0u32, 0u32, 0u32) }
+    let .Some(tab_col) = content.creative_tab_at(raw, col_idx) else { assert false; return (0u32, 0u32, 0u32, 0u32) }
+    assert std.slice.eq(content.read_str(raw, tab_gen.title_off, tab_gen.title_len), "mod.refinedstorage")
+    assert std.slice.eq(content.read_str(raw, tab_col.title_off, tab_col.title_len), "mod.refinedstorage.colorized")
+    rd_test_assert_tab_icon(raw, RS_MOD_ID, RS_TAB_GENERAL_PATH, RS_MOD_ID, "controller")
+    rd_test_assert_tab_icon(raw, RS_MOD_ID, RS_TAB_COLORED_PATH, RS_MOD_ID, "red_grid")
+
+    let n: u32 = content.count_of(raw, content.TBL_ITEM)
+    let rs_total: u32 = 0u32
+    let gen_count: u32 = 0u32
+    let col_count: u32 = 0u32
+    let unassigned: u32 = 0u32
+    let hidden: u32 = 0u32
+    let other: u32 = 0u32
+    let i: u32 = 0u32
+    while i < n {
+        let .Some(it) = content.item_at(raw, i) else { assert false; return (0u32, 0u32, 0u32, 0u32) }
+        let nm: [u8] = content.read_str(raw, it.name_off, it.name_len)
+        if rd_test_has_prefix(nm, "refinedstorage:") {
+            rs_total += 1u32
+            if it.tab_id == content.CREATIVE_TAB_UNASSIGNED {
+                unassigned += 1u32
+            } else if it.tab_id == content.CREATIVE_TAB_HIDDEN {
+                hidden += 1u32
+            } else if it.tab_id == gen_idx {
+                gen_count += 1u32
+            } else if it.tab_id == col_idx {
+                col_count += 1u32
+            } else {
+                other += 1u32
+            }
+        }
+        i += 1u32
+    }
+    assert rs_total == RS_ITEM_COUNT
+    assert unassigned == 0u32
+    assert hidden == 0u32
+    assert other == 0u32
+    assert gen_count == RS_TAB_GENERAL_ITEM_COUNT
+    assert col_count == RS_TAB_COLORED_ITEM_COUNT
+    assert gen_count + col_count == RS_ITEM_COUNT
+    (gen_idx, col_idx, tab_gen.icon_item_id, tab_col.icon_item_id)
+}
+
+test "rs_defs_creative_tabs_icons_counts_and_merge_stability" {
+    let rs_pack: Vec<u8> = build_rs_content_pack()
+    let rs_raw: [u8] = rs_pack.view_of()
+    assert content.verify_digest(rs_raw).is_ok()
+    assert content.count_of(rs_raw, content.TBL_CREATIVE_TAB) == RS_CREATIVE_TAB_COUNT
+    let (s_gen, s_col, s_gen_icon, s_col_icon): (u32, u32, u32, u32) = rd_test_assert_rs_creative_tabs(rs_raw)
+
+    // Spot-check default vs dyed block items and pure items in standalone MCNT.
+    assert rd_test_expect_item(rs_raw, "controller").tab_id == s_gen
+    assert rd_test_expect_item(rs_raw, "red_controller").tab_id == s_col
+    assert rd_test_expect_item(rs_raw, "cable").tab_id == s_gen
+    assert rd_test_expect_item(rs_raw, "light_blue_cable").tab_id == s_col
+    assert rd_test_expect_item(rs_raw, "grid").tab_id == s_gen
+    assert rd_test_expect_item(rs_raw, "red_grid").tab_id == s_col
+    assert rd_test_expect_item(rs_raw, "wrench").tab_id == s_gen
+    assert rd_test_expect_item(rs_raw, "debug_stick").tab_id == s_gen
+
+    // Merge with a dummy multi-tab MCNT pack in both orders to prove id_hash remapping stability.
+    let dummy: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    dummy.add_creative_tab_with_icon("dummy_a", "main", "itemGroup.dummy_a.main", rd_test_dummy_tab(0u16), "dummy_a", "widget")
+    dummy.add_creative_tab_with_icon("dummy_a", "tools", "itemGroup.dummy_a.tools", rd_test_dummy_tab(1u16), "dummy_a", "hammer")
+    dummy.add_creative_tab_with_icon("dummy_b", "misc", "itemGroup.dummy_b.misc", rd_test_dummy_tab(0u16), "dummy_b", "gear")
+    dummy.add_creative_tab_with_icon("dummy_c", "extra", "itemGroup.dummy_c.extra", rd_test_dummy_tab(0u16), "dummy_c", "token")
+    dummy.add_item_in_tab("dummy_a", "widget", rd_test_dummy_item(1u32, content.CREATIVE_TAB_UNASSIGNED), "dummy_a", "main")
+    dummy.add_item_in_tab("dummy_a", "hammer", rd_test_dummy_item(2u32, content.CREATIVE_TAB_UNASSIGNED), "dummy_a", "tools")
+    dummy.add_item_in_tab("dummy_b", "gear", rd_test_dummy_item(3u32, content.CREATIVE_TAB_UNASSIGNED), "dummy_b", "misc")
+    dummy.add_item_in_tab("dummy_c", "token", rd_test_dummy_item(4u32, content.CREATIVE_TAB_UNASSIGNED), "dummy_c", "extra")
+    dummy.add_item("dummy_c", "orphan", rd_test_dummy_item(5u32, content.CREATIVE_TAB_UNASSIGNED))
+    dummy.add_item("dummy_c", "hidden_marker", rd_test_dummy_item(6u32, content.CREATIVE_TAB_HIDDEN))
+    let dummy_pack: Vec<u8> = dummy.finish()
+
+    let fwd_in: Vec<Vec<u8>> = [dummy_pack.clone(), rs_pack.clone()]
+    let rev_in: Vec<Vec<u8>> = [rs_pack, dummy_pack]
+    let .Ok(merged_fwd) = content.merge_content_packs_strict(fwd_in.view_of()) else { assert false; return }
+    let .Ok(merged_rev) = content.merge_content_packs_strict(rev_in.view_of()) else { assert false; return }
+    assert std.bytes.eq(merged_fwd.view_of(), merged_rev.view_of())
+
+    let mraw: [u8] = merged_fwd.view_of()
+    assert content.count_of(mraw, content.TBL_CREATIVE_TAB) == RS_CREATIVE_TAB_COUNT + 4u32
+    assert content.count_of(mraw, content.TBL_ITEM) == RS_ITEM_COUNT + 6u32
+    let (m_gen, m_col, m_gen_icon, m_col_icon): (u32, u32, u32, u32) = rd_test_assert_rs_creative_tabs(mraw)
+    assert m_gen != s_gen || m_col != s_col || m_gen_icon != s_gen_icon || m_col_icon != s_col_icon
+
+    // Dummy tabs and sentinel items remain intact and isolated from RS2.
+    rd_test_assert_tab_icon(mraw, "dummy_a", "main", "dummy_a", "widget")
+    rd_test_assert_tab_icon(mraw, "dummy_b", "misc", "dummy_b", "gear")
+    let .Some(da_idx) = content.find_index(mraw, content.TBL_CREATIVE_TAB, content.id_hash("dummy_a", "main")) else { assert false; return }
+    let .Some(widget) = content.find_item(mraw, content.id_hash("dummy_a", "widget")) else { assert false; return }
+    assert widget.tab_id == da_idx
+    let .Some(orphan) = content.find_item(mraw, content.id_hash("dummy_c", "orphan")) else { assert false; return }
+    assert orphan.tab_id == content.CREATIVE_TAB_UNASSIGNED
+    let .Some(hmark) = content.find_item(mraw, content.id_hash("dummy_c", "hidden_marker")) else { assert false; return }
+    assert hmark.tab_id == content.CREATIVE_TAB_HIDDEN
+}
+
+test "rs_defs_face_clicked_flags_match_attached_families" {
+    let raw_vec: Vec<u8> = build_rs_content_pack()
+    let raw: [u8] = raw_vec.view_of()
+
+    // Exact 6 face-attached 6-way families (6 * 16 = 96 blocks) carry BLK_FACE_CLICKED.
+    let attached_bus: [str; 3] = ["importer", "exporter", "external_storage"]
+    let bi: u64 = 0u64
+    while bi < attached_bus.len() {
+        let c: u8 = 0u8
+        while c < RS_COLOR_COUNT {
+            let bd: content.BlockDef = rd_test_expect_block(raw, rs_dyed_block_path(attached_bus[bi], RS_COLOR_DEFAULT_BUS, c))
+            assert (bd.state_bits & content.STATE_FACING_6) != 0u16
+            assert (bd.flags & content.BLK_FACE_CLICKED) != 0u32
+            c += 1u8
+        }
+        bi += 1u64
+    }
+    let attached_net: [str; 3] = ["detector", "wireless_transmitter", "autocrafter"]
+    let ni: u64 = 0u64
+    while ni < attached_net.len() {
+        let c: u8 = 0u8
+        while c < RS_COLOR_COUNT {
+            let bd: content.BlockDef = rd_test_expect_block(raw, rs_dyed_block_path(attached_net[ni], RS_COLOR_DEFAULT_NETWORK, c))
+            assert (bd.state_bits & content.STATE_FACING_6) != 0u16
+            assert (bd.flags & content.BLK_FACE_CLICKED) != 0u32
+            c += 1u8
+        }
+        ni += 1u64
+    }
+
+    // Player-facing 6-way and non-6-way families must not carry BLK_FACE_CLICKED.
+    let non_attached_bus: [str; 3] = ["cable", "constructor", "destructor"]
+    let nbi: u64 = 0u64
+    while nbi < non_attached_bus.len() {
+        let c: u8 = 0u8
+        while c < RS_COLOR_COUNT {
+            let bd: content.BlockDef = rd_test_expect_block(raw, rs_dyed_block_path(non_attached_bus[nbi], RS_COLOR_DEFAULT_BUS, c))
+            assert (bd.flags & content.BLK_FACE_CLICKED) == 0u32
+            c += 1u8
+        }
+        nbi += 1u64
+    }
+    let non_attached_net: [str; 4] = ["relay", "network_receiver", "network_transmitter", "security_manager"]
+    let nni: u64 = 0u64
+    while nni < non_attached_net.len() {
+        let c: u8 = 0u8
+        while c < RS_COLOR_COUNT {
+            let bd: content.BlockDef = rd_test_expect_block(raw, rs_dyed_block_path(non_attached_net[nni], RS_COLOR_DEFAULT_NETWORK, c))
+            assert (bd.flags & content.BLK_FACE_CLICKED) == 0u32
+            c += 1u8
+        }
+        nni += 1u64
+    }
+
+    // Verify exact total across all 368 registered blocks and preserved companion flags.
+    let total_fc: u32 = 0u32
+    let bcount: u32 = content.count_of(raw, content.TBL_BLOCK)
+    let i: u32 = 0u32
+    while i < bcount {
+        let .Some(bd) = content.block_at(raw, i) else { assert false; return }
+        if (bd.flags & content.BLK_FACE_CLICKED) != 0u32 {
+            assert (bd.state_bits & content.STATE_FACING_6) != 0u16
+            total_fc += 1u32
+        }
+        i += 1u32
+    }
+    assert total_fc == 96u32
+    assert (rd_test_expect_block(raw, "detector").flags & content.BLK_EMITS_REDSTONE) != 0u32
+    assert (rd_test_expect_block(raw, "wireless_transmitter").flags & content.BLK_SUB_BOX_SHAPE) != 0u32
 }

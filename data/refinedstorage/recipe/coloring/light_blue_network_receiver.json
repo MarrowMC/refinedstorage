@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_network_receiver_dye",
+  "input": "#refinedstorage:network_receivers",
+  "material": "#c:dyes/light_blue",
+  "result": {
+    "id": "refinedstorage:network_receiver"
+  }
+}

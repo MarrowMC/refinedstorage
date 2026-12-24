@@ -8,6 +8,10 @@
 # `MTAG`), 352 loot tables, 27 advancements, 24 `.mcmeta`, and `assets/refinedstorage/icon.png`.
 # Excludes nested BSD-3-Clause `abego/treelayout` (19 `.class`), docs/fan-art, IDE/agent files,
 # and JVM sources/bytecode. `data/minecraft/` is scoped to `tags/` only.
+# Also denies the 96 cable/bus blockstates (replaced in-repo by empty static blockstates pointing
+# to `refinedstorage:block/empty` because RS2 renders them dynamically) and upstream
+# `data/refinedstorage/recipe/coloring/` (replaced in-repo by 336 `minecraft:crafting_transmute`
+# recipes) so future re-imports do not revert them. Repack `refinedstorage-assets-*.zip` on release.
 mod_id = refinedstorage
 display_name = Refined Storage
 license = MIT
@@ -17,7 +21,7 @@ upstream_mc = develop
 authors = Copyright (c) 2020 - 2026 Refined Mods
 allowed_asset_ns = refinedstorage
 allowed_data_ns = refinedstorage, c, minecraft
-denied_prefixes = abego/treelayout, repackage/org/abego, abego, docs/, images/, .idea/, .agents/, data/minecraft/, !data/minecraft/tags/, assets/refinedstorage/models/block/importer.json, assets/refinedstorage/models/block/exporter.json, assets/refinedstorage/models/block/external_storage.json, assets/refinedstorage/models/block/constructor/active.json, assets/refinedstorage/models/block/constructor/inactive.json, assets/refinedstorage/models/block/destructor/active.json, assets/refinedstorage/models/block/destructor/inactive.json, assets/refinedstorage/blockstates/disk_drive.json, assets/refinedstorage/blockstates/disk_interface.json, assets/refinedstorage/blockstates/*_disk_interface.json
+denied_prefixes = abego/treelayout, repackage/org/abego, abego, docs/, images/, .idea/, .agents/, data/minecraft/, !data/minecraft/tags/, assets/refinedstorage/models/block/importer.json, assets/refinedstorage/models/block/exporter.json, assets/refinedstorage/models/block/external_storage.json, assets/refinedstorage/models/block/constructor/active.json, assets/refinedstorage/models/block/constructor/inactive.json, assets/refinedstorage/models/block/destructor/active.json, assets/refinedstorage/models/block/destructor/inactive.json, assets/refinedstorage/blockstates/disk_drive.json, assets/refinedstorage/blockstates/disk_interface.json, assets/refinedstorage/blockstates/*_disk_interface.json, assets/refinedstorage/blockstates/cable.json, assets/refinedstorage/blockstates/*_cable.json, assets/refinedstorage/blockstates/importer.json, assets/refinedstorage/blockstates/*_importer.json, assets/refinedstorage/blockstates/exporter.json, assets/refinedstorage/blockstates/*_exporter.json, assets/refinedstorage/blockstates/external_storage.json, assets/refinedstorage/blockstates/*_external_storage.json, assets/refinedstorage/blockstates/constructor.json, assets/refinedstorage/blockstates/*_constructor.json, assets/refinedstorage/blockstates/destructor.json, assets/refinedstorage/blockstates/*_destructor.json, data/refinedstorage/recipe/coloring/
 denied_exts = .java
 include_c_tags = true
 normalize_recipes_26 = true

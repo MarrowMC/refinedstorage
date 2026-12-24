@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_detector_dye",
+  "input": "#refinedstorage:detectors",
+  "material": "#c:dyes/orange",
+  "result": {
+    "id": "refinedstorage:orange_detector"
+  }
+}

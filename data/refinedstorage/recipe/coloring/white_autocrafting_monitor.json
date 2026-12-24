@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_autocrafting_monitor_dye",
+  "input": "#refinedstorage:autocrafting_monitors",
+  "material": "#c:dyes/white",
+  "result": {
+    "id": "refinedstorage:white_autocrafting_monitor"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_exporter_dye",
+  "input": "#refinedstorage:exporters",
+  "material": "#c:dyes/pink",
+  "result": {
+    "id": "refinedstorage:pink_exporter"
+  }
+}

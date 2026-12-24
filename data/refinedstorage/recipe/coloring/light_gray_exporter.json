@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_exporter_dye",
+  "input": "#refinedstorage:exporters",
+  "material": "#c:dyes/light_gray",
+  "result": {
+    "id": "refinedstorage:light_gray_exporter"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_autocrafter_manager_dye",
+  "input": "#refinedstorage:autocrafter_managers",
+  "material": "#c:dyes/light_gray",
+  "result": {
+    "id": "refinedstorage:light_gray_autocrafter_manager"
+  }
+}

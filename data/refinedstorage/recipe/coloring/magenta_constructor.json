@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_constructor_dye",
+  "input": "#refinedstorage:constructors",
+  "material": "#c:dyes/magenta",
+  "result": {
+    "id": "refinedstorage:magenta_constructor"
+  }
+}

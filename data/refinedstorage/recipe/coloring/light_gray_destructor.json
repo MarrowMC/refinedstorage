@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_destructor_dye",
+  "input": "#refinedstorage:destructors",
+  "material": "#c:dyes/light_gray",
+  "result": {
+    "id": "refinedstorage:light_gray_destructor"
+  }
+}

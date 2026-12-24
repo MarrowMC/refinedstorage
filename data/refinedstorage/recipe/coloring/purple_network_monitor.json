@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_network_monitor_dye",
+  "input": "#refinedstorage:network_monitors",
+  "material": "#c:dyes/purple",
+  "result": {
+    "id": "refinedstorage:purple_network_monitor"
+  }
+}

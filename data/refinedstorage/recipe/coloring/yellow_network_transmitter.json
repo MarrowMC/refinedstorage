@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_network_transmitter_dye",
+  "input": "#refinedstorage:network_transmitters",
+  "material": "#c:dyes/yellow",
+  "result": {
+    "id": "refinedstorage:yellow_network_transmitter"
+  }
+}

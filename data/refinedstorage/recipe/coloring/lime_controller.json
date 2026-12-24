@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_controller_dye",
+  "input": "#refinedstorage:controllers",
+  "material": "#c:dyes/lime",
+  "result": {
+    "id": "refinedstorage:lime_controller"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_disk_interface_dye",
+  "input": "#refinedstorage:disk_interfaces",
+  "material": "#c:dyes/white",
+  "result": {
+    "id": "refinedstorage:white_disk_interface"
+  }
+}

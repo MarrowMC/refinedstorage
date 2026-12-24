@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_grid_dye",
+  "input": "#refinedstorage:grids",
+  "material": "#c:dyes/brown",
+  "result": {
+    "id": "refinedstorage:brown_grid"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_transmute",
+  "group": "refinedstorage_cable_dye",
+  "input": "#refinedstorage:cables",
+  "material": "#c:dyes/yellow",
+  "result": {
+    "id": "refinedstorage:yellow_cable"
+  }
+}
