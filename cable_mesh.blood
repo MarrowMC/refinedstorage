@@ -483,6 +483,19 @@ pub fn RsAtlasUvs.new() -> RsAtlasUvs {
     }
 }
 
+/// Records the pixel dimensions of atlas page `0` so `slice_active_strip_uv` uses
+/// the true pixel aspect ratio on non-square stitched atlases. Both `width` and
+/// `height` must be non-zero; otherwise both are reset to `0`.
+pub fn RsAtlasUvs.set_page0_dims(mut table: RsAtlasUvs, width: u32, height: u32) {
+    if width > 0u32 && height > 0u32 {
+        table.page0_w = width
+        table.page0_h = height
+    } else {
+        table.page0_w = 0u32
+        table.page0_h = 0u32
+    }
+}
+
 /// Returns the VFS asset path declared by `pages[0].asset` (or the page with
 /// `index == 0`) in the parsed atlas manifest, or `""` when omitted.
 pub fn RsAtlasUvs.page0_asset(table: RsAtlasUvs) -> str {
@@ -557,8 +570,11 @@ pub fn RsAtlasUvs.slice_active_strip_uv(
     if du <= 0.0f32 || dv <= 0.0f32 {
         return uv
     }
-    let pw: f32 = if table.page0_w > 0u32 { table.page0_w.to_f32() } else { 1.0f32 }
-    let ph: f32 = if table.page0_h > 0u32 { table.page0_h.to_f32() } else { 1.0f32 }
+    let (pw, ph): (f32, f32) = if table.page0_w > 0u32 && table.page0_h > 0u32 {
+        (table.page0_w.to_f32(), table.page0_h.to_f32())
+    } else {
+        (1.0f32, 1.0f32)
+    }
     if dv * ph > du * pw * 1.5f32 {
         return rs_part_active_frame_uv(uv, part_kind, tick)
     }

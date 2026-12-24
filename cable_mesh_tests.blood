@@ -990,4 +990,62 @@ test "rs_264_fix_atlas_page0_asset_standalone_and_constructor_strip" {
     }
     let kept: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(rtbl, sq_uv, RS_PART_CONSTRUCTOR, 0u64)
     assert rcm_t_approx(kept.v1, 16.0f32 / 256.0f32, RCM_T_EPS)
+
+    // Non-square 256x128 stitched table with set_page0_dims keeps 16x16 frame-0 cutouts unsliced.
+    let st_tbl: RsAtlasUvs = RsAtlasUvs.new()
+    RsAtlasUvs.set_page0_dims(mut st_tbl, 256u32, 128u32)
+    let tile_256x128: mesh.SpriteUv = mesh.SpriteUv.from_px(16u32, 0u32, 16u32, 16u32, 256u32, 128u32)
+    let st_con: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, tile_256x128, RS_PART_CONSTRUCTOR, 0u64)
+    let st_des: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, tile_256x128, RS_PART_DESTRUCTOR, 0u64)
+    assert rcm_t_approx(st_con.v1 - st_con.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
+    assert rcm_t_approx(st_des.v1 - st_des.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
+
+    // Partial zero dimensions must never produce a mixed (w, 1.0) or (1.0, h) aspect ratio.
+    let tall_uv: mesh.SpriteUv = mesh.SpriteUv.new(0.0f32, 0.0f32, 0.05f32, 0.6f32)
+    RsAtlasUvs.set_page0_dims(mut st_tbl, 256u32, 0u32)
+    let unmixed_w: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, tall_uv, RS_PART_CONSTRUCTOR, 0u64)
+    assert rcm_t_approx(unmixed_w.v1, 0.6f32 / 12.0f32, RCM_T_EPS)
+    RsAtlasUvs.set_page0_dims(mut st_tbl, 0u32, 128u32)
+    let sq_unit: mesh.SpriteUv = mesh.SpriteUv.new(0.0f32, 0.0f32, 0.1f32, 0.1f32)
+    let unmixed_h: mesh.SpriteUv = RsAtlasUvs.slice_active_strip_uv(st_tbl, sq_unit, RS_PART_CONSTRUCTOR, 0u64)
+    assert rcm_t_approx(unmixed_h.v1, 0.1f32, RCM_T_EPS)
+
+    // Real rhk_build_vfs_stitched_atlas (256x128) copies 16x16 frame 0 from animated strips
+    // and records (256, 128) so rrl_resolve_cable_sprites does not double-slice them.
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let cab_px: Vec<u8> = Vec.filled<u8>(16u64 * 16u64 * 4u64, 0x80u8)
+    let cab_png: Vec<u8> = image.encode_png_rgba8(16u32, 16u32, cab_px.view_of(), false)
+    let brd_px: Vec<u8> = Vec.filled<u8>(16u64 * 16u64 * 4u64, 0xFFu8)
+    let brd_png: Vec<u8> = image.encode_png_rgba8(16u32, 16u32, brd_px.view_of(), false)
+    let con_px: Vec<u8> = Vec.filled<u8>(16u64 * 192u64 * 4u64, 0xFFu8)
+    let con_png: Vec<u8> = image.encode_png_rgba8(16u32, 192u32, con_px.view_of(), false)
+    let des_px: Vec<u8> = Vec.filled<u8>(16u64 * 384u64 * 4u64, 0xFFu8)
+    let des_png: Vec<u8> = image.encode_png_rgba8(16u32, 384u32, des_px.view_of(), false)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.assets.insert(marrow.channel_hash(rs_cable_texture_path(RS_COLOR_DEFAULT_CABLE)), move cab_png)
+        s.assets.insert(marrow.channel_hash(RS_PART_BORDER_TEXTURE_PATH), move brd_png)
+        s.assets.insert(marrow.channel_hash("assets/refinedstorage/textures/block/constructor/cutouts/active.png"), move con_png)
+        s.assets.insert(marrow.channel_hash("assets/refinedstorage/textures/block/destructor/cutouts/active.png"), move des_png)
+    })
+    provide { marrow.SimHost(sim) } {
+        let .Some(pair) = rhk_build_vfs_stitched_atlas(cache, 1_048_576u64) else {
+            assert false
+            return
+        }
+        let vfs_tbl: RsAtlasUvs = pair.0
+        assert pair.1 != 0u32
+        assert vfs_tbl.lookup_page0("assets/refinedstorage/textures/block/constructor/cutouts/active.png").is_some()
+        assert vfs_tbl.lookup_page0("assets/refinedstorage/textures/block/destructor/cutouts/active.png").is_some()
+        let .Some(vfs_con) = rrl_resolve_cable_sprites(cache, vfs_tbl, RS_COLOR_GRAY, RS_PART_CONSTRUCTOR) else {
+            assert false
+            return
+        }
+        let .Some(vfs_des) = rrl_resolve_cable_sprites(cache, vfs_tbl, RS_COLOR_GRAY, RS_PART_DESTRUCTOR) else {
+            assert false
+            return
+        }
+        assert rcm_t_approx(vfs_con.led_on.v1 - vfs_con.led_on.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
+        assert rcm_t_approx(vfs_des.led_on.v1 - vfs_des.led_on.v0, 16.0f32 / 128.0f32, RCM_T_EPS)
+    }
 }

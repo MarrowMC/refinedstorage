@@ -946,6 +946,8 @@ priv fn rhk_reset_box_in_place(
     move next_state: RsLiveState,
     has_world: bool,
     dirty: bool,
+    world_status: RhkWorldStatus,
+    pending_gpu_release: bool,
 ) -> u64 {
     let had_old: bool = box_val.tag == RHK_LIVE_BOX_TAG
     let next_gen: u64 = if had_old { rhk_next_gen(box_val.generation) } else { 1u64 }
@@ -963,7 +965,7 @@ priv fn rhk_reset_box_in_place(
     box_val.chunk_unloads = 0u64
     box_val.loaded_chunks.clear()
     box_val.has_world = has_world
-    box_val.world_status = if has_world { RhkWorldStatus.Loaded } else { RhkWorldStatus.Absent }
+    box_val.world_status = world_status
     box_val.dirty = dirty
     box_val.saved_sf_len = 0u64
     box_val.saved_sf_hash = 0u64
@@ -990,7 +992,7 @@ priv fn rhk_reset_box_in_place(
     box_val.pending_srv_clear_grid = 0u8
     box_val.pending_srv_open_handheld = 0u8
     box_val.pending_srv_inv_sync = .None
-    box_val.pending_gpu_release = false
+    box_val.pending_gpu_release = pending_gpu_release
     box_val.active_handheld_pid = 0u32
     box_val.active_handheld_hand = 0u8
     box_val.active_handheld_item_hash = 0u64
@@ -1003,14 +1005,21 @@ priv fn rhk_reset_box_in_place(
     next_gen
 }
 
-priv fn rhk_create_live_box(move next_state: RsLiveState, has_world: bool, dirty: bool) -> u64 needs { marrow.Save } {
+priv fn rhk_create_live_box_with(
+    move next_state: RsLiveState,
+    has_world: bool,
+    dirty: bool,
+    world_status: RhkWorldStatus,
+    pending_gpu_release: bool,
+) -> u64 needs { marrow.Save } {
     let bx: std.Box<RhkLiveBox> = rhk_fresh_boxed(1u64)
     {
         let sl: [RhkLiveBox] = std.Box.view_of_mut<RhkLiveBox>(mut bx)
         sl[0u64].state = move next_state
         sl[0u64].has_world = has_world
-        sl[0u64].world_status = if has_world { RhkWorldStatus.Loaded } else { RhkWorldStatus.Absent }
+        sl[0u64].world_status = world_status
         sl[0u64].dirty = dirty
+        sl[0u64].pending_gpu_release = pending_gpu_release
     }
     let new_h: u64 = match std.hot.try_box_new_shared<std.Box<RhkLiveBox>>(move bx) {
         .Ok(val) => val,
@@ -1025,14 +1034,35 @@ priv fn rhk_create_live_box(move next_state: RsLiveState, has_world: bool, dirty
     1u64
 }
 
-priv fn rhk_replace_live_box(move next_state: RsLiveState, has_world: bool, dirty: bool) -> u64 needs { marrow.Save } {
+priv fn rhk_create_live_box(move next_state: RsLiveState, has_world: bool, dirty: bool) -> u64 needs { marrow.Save } {
+    let status: RhkWorldStatus = if has_world { RhkWorldStatus.Loaded } else { RhkWorldStatus.Absent }
+    rhk_create_live_box_with(move next_state, has_world, dirty, status, false)
+}
+
+priv fn rhk_replace_live_box(
+    move next_state: RsLiveState,
+    has_world: bool,
+    dirty: bool,
+    world_status: RhkWorldStatus,
+    pending_gpu_release: bool,
+) -> u64 needs { marrow.Save } {
     let h: u64 = rhk_load_handle()
     if h != 0u64 {
         match std.hot.try_box_claim<std.Box<RhkLiveBox>>(h) {
             .Claimed { value } => {
                 let bx: std.Box<RhkLiveBox> = move value
+                if std.Box.view_of<RhkLiveBox>(bx).len() == 0u64 {
+                    bx = rhk_fresh_boxed(0u64)
+                }
                 let sl: [RhkLiveBox] = std.Box.view_of_mut<RhkLiveBox>(mut bx)
-                let next_gen: u64 = rhk_reset_box_in_place(mut sl[0u64], move next_state, has_world, dirty)
+                let next_gen: u64 = rhk_reset_box_in_place(
+                    mut sl[0u64],
+                    move next_state,
+                    has_world,
+                    dirty,
+                    world_status,
+                    pending_gpu_release,
+                )
                 let _: Option<std.Box<RhkLiveBox>> = std.hot.try_box_put<std.Box<RhkLiveBox>>(h, move bx)
                 return next_gen
             }
@@ -1040,7 +1070,7 @@ priv fn rhk_replace_live_box(move next_state: RsLiveState, has_world: bool, dirt
             .Invalid => {},
         }
     }
-    rhk_create_live_box(move next_state, has_world, dirty)
+    rhk_create_live_box_with(move next_state, has_world, dirty, world_status, pending_gpu_release)
 }
 
 /// Drops any active module-scoped `RsLiveState` shared box and clears its stored handle
@@ -5373,6 +5403,9 @@ priv fn rhk_refund_active_carried(mut box_val: RhkLiveBox) -> bool needs { marro
     let has_player: bool = pid != 0u32 && rhk_host_has_player(pid)
     let host_had_carried: bool = box_val.has_last_synced_carried
         && !storage.SlotStack.is_empty(box_val.last_synced_carried)
+    if !has_player && host_had_carried {
+        return false
+    }
     if storage.SlotStack.is_empty(carried) {
         if has_player && host_had_carried {
             if !marrow.WorldWrite.set_carried(pid, marrow.stack_handle_empty()) {
@@ -5526,11 +5559,64 @@ priv fn rhk_request_client_close(mut box_val: RhkLiveBox) needs { marrow.Ui, mar
         return
     }
     box_val.pending_srv_close = true
-    // Keep MarrowScreen open while a carried-stack sync is still pending; on_server_tick
-    // flushes it first and calls WorldWrite.close_screen once rhk_close_active_screen succeeds.
-    if !rhk_has_pending_carried_sync(box_val) {
+    // Keep MarrowScreen open while a carried-stack sync is pending or a carried stack still
+    // needs refunding; on_server_tick flushes/refunds it and calls WorldWrite.close_screen once
+    // rhk_close_active_screen succeeds.
+    if !rhk_has_pending_carried_sync(box_val)
+        && storage.SlotStack.is_empty(rhk_get_active_carried(box_val.state))
+    {
         let _: bool = marrow.Ui.close_local_screen()
     }
+}
+
+priv fn rhk_has_open_screen(box_val: RhkLiveBox) -> bool {
+    box_val.state.active_screen != RsActiveScreen.None
+        || box_val.ui_state.overlay != RsGuiSdkOverlay.None
+}
+
+priv fn rhk_item_hash_can_open_screen(item_hash: u64) -> bool {
+    rlh_match_portable_grid_hash(item_hash).is_some()
+        || rlh_match_wireless_crafting_grid_hash(item_hash).is_some()
+        || rs_match_handheld_item_id(item_hash).is_some()
+}
+
+/// Closes and settles an existing open screen before opening a replacement when a close
+/// is pending, a carried stack / pending HUD sync / PortableGrid is active, or
+/// `close_any_active` is `true` (for example before opening a `StorageBlock` overlay).
+/// Returns `false` if closing was blocked and the prior screen remains open.
+priv fn rhk_prepare_for_screen_open(
+    mut box_val: RhkLiveBox,
+    close_any_active: bool,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let needs_close: bool = box_val.pending_srv_close
+        || box_val.pending_srv_inv_sync.is_some()
+        || !storage.SlotStack.is_empty(rhk_get_active_carried(box_val.state))
+        || rhk_has_pending_carried_sync(box_val)
+        || (box_val.has_last_synced_carried && !storage.SlotStack.is_empty(box_val.last_synced_carried))
+        || box_val.state.active_screen == RsActiveScreen.PortableGrid
+        || box_val.active_handheld_is_portable
+        || (close_any_active && rhk_has_open_screen(box_val))
+    if !needs_close {
+        return true
+    }
+    if box_val.pending_srv_inv_sync.is_some() {
+        let _: bool = rhk_flush_pending_srv_inv_sync(mut box_val)
+    }
+    let steps: u8 = 0u8
+    while rhk_has_open_screen(box_val) && steps < 2u8 {
+        if !rhk_close_active_screen(mut box_val) {
+            if rhk_has_open_screen(box_val) {
+                return false
+            }
+            break
+        }
+        steps += 1u8
+    }
+    if rhk_has_open_screen(box_val) {
+        return false
+    }
+    box_val.pending_srv_close = false
+    true
 }
 
 priv fn rhk_close_active_screen(mut box_val: RhkLiveBox) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
@@ -5982,6 +6068,13 @@ priv fn rhk_open_handheld_keybind(
         hashes[1u64] = rs_canonical_item_key(RS_WIRELESS_AUTOCRAFTING_MONITOR).id_hash
         count = 2u64
     }
+    if rhk_find_wireless_slot_for_hashes(pid, hashes, count).is_none() {
+        return false
+    }
+    if !rhk_prepare_for_screen_open(mut box_val, false) {
+        return false
+    }
+    // Re-read after closing in case an open PortableGrid persisted a new meta_id onto its slot.
     let .Some((slot, item_hash, meta_id)) = rhk_find_wireless_slot_for_hashes(pid, hashes, count) else {
         return false
     }
@@ -6424,20 +6517,18 @@ priv fn rhk_on_server_tick_body(
         box_val.pending_srv_clear_grid = 0u8
         let _: bool = rhk_handle_keybind_clear_grid(mut box_val, net_first)
     }
-    if box_val.pending_srv_open_handheld != 0u8 {
-        let kind: u8 = box_val.pending_srv_open_handheld - 1u8
-        box_val.pending_srv_open_handheld = 0u8
-        let _: bool = rhk_open_handheld_keybind(mut box_val, kind)
-    }
     if box_val.pending_srv_close {
         if rhk_close_active_screen(mut box_val) {
             box_val.pending_srv_close = false
-        } else {
-            let still_open: bool = box_val.state.active_screen != RsActiveScreen.None
-                || box_val.ui_state.overlay != RsGuiSdkOverlay.None
-            if !still_open {
-                box_val.pending_srv_close = false
-            }
+        } else if !rhk_has_open_screen(box_val) {
+            box_val.pending_srv_close = false
+        }
+    }
+    if box_val.pending_srv_open_handheld != 0u8 {
+        let kind: u8 = box_val.pending_srv_open_handheld - 1u8
+        box_val.pending_srv_open_handheld = 0u8
+        if !box_val.pending_srv_close {
+            let _: bool = rhk_open_handheld_keybind(mut box_val, kind)
         }
     }
     let _: bool = rhk_flush_pending_drops(mut box_val.state)
@@ -8979,7 +9070,7 @@ priv fn rhk_base_id_is_interactive(base_id: u32) -> bool {
 /// checks reach against the live camera pose (or block center when unset), opens the matching
 /// screen or storage-block overlay, and notifies `marrow.WorldWrite.open_screen` so the host
 /// releases the cursor.
-pub fn on_block_interact() -> bool needs { marrow.Core, marrow.WorldWrite, marrow.Save } {
+pub fn on_block_interact() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     let _tick: u64 = marrow.Core.tick()
     let live: marrow.EventContext = marrow.Core.event_context()
     let is_live: bool = live.hook_id != 0u16
@@ -9060,7 +9151,7 @@ priv fn rhk_on_block_interact_body(
     px: f64,
     py: f64,
     pz: f64,
-) -> bool needs { marrow.WorldWrite, marrow.Save } {
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     if !rhk_ensure_world_hydrated(mut box_val) {
         return false
     }
@@ -9087,6 +9178,19 @@ priv fn rhk_on_block_interact_body(
     }
     if !box_val.has_world {
         return false
+    }
+    let target_in_reach: bool = if pdim == dim && storage.is_within_reach(px, py, pz, x, y, z) {
+        match RsNodePool.find_at(box_val.state.world.nodes, dim, x, y, z) {
+            .Some(nid) => rhk_base_id_is_interactive(box_val.state.world.nodes.base_ids[nid.to_u64()]),
+            .None => false,
+        }
+    } else {
+        false
+    }
+    if box_val.pending_srv_close || target_in_reach {
+        if !rhk_prepare_for_screen_open(mut box_val, false) {
+            return false
+        }
     }
     let pid: u64 = if raw_pid != 0u64 { raw_pid } else { box_val.state.local_session_player_id }
     if is_live
@@ -9128,6 +9232,9 @@ priv fn rhk_on_block_interact_body(
                 let dy: f64 = (y.to_f64() + 0.5f64) - py
                 let dz: f64 = (z.to_f64() + 0.5f64) - pz
                 if (dx * dx + dy * dy + dz * dz) <= 64.0f64 {
+                    if !rhk_prepare_for_screen_open(mut box_val, true) {
+                        return false
+                    }
                     let bid: u32 = box_val.state.world.nodes.base_ids[nu]
                     RsGuiSdkUiState.open_storage_block(mut box_val.ui_state, nid, bid, 0i64)
                     let sid: u16 = rs_gui_sdk_active_screen_id(box_val.state, box_val.ui_state)
@@ -9174,35 +9281,18 @@ pub fn on_world_load() -> bool needs {
         rhk_load_world_blob_status(mut next_state, mut needs_rssf_clear, mut has_abs, mut abs, mut next_portbus)
     if load_status == RhkWorldLoadStatus.Failed {
         marrow.Save.cfg_set(RS_CFG_ACTIVE_SCREEN, "0")
-        let gen: u64 = rhk_replace_live_box(RsLiveState.new(), false, false)
-        if gen != 0u64 {
-            match rhk_try_claim_box() {
-                .Ready { handle, persisted, slot } => {
-                    let bx: std.Box<RhkLiveBox> = move slot
-                    let sl: [RhkLiveBox] = std.Box.view_of_mut<RhkLiveBox>(mut bx)
-                    sl[0u64].world_status = RhkWorldStatus.Failed
-                    sl[0u64].has_world = false
-                    sl[0u64].dirty = false
-                    sl[0u64].pending_gpu_release = true
-                    rhk_release_box(handle, persisted, move bx)
-                }
-                .Busy => {}
-                .Missing => {}
-            }
-        }
+        let _: u64 = rhk_replace_live_box(RsLiveState.new(), false, false, RhkWorldStatus.Failed, true)
         return false
     }
     if load_status == RhkWorldLoadStatus.Absent {
         marrow.Save.cfg_set(RS_CFG_ACTIVE_SCREEN, "0")
         next_state.handheld = rhk_load_handheld()
-        let gen: u64 = rhk_replace_live_box(move next_state, false, false)
+        let gen: u64 = rhk_replace_live_box(move next_state, false, false, RhkWorldStatus.Absent, true)
         if gen != 0u64 {
             match rhk_try_claim_box() {
                 .Ready { handle, persisted, slot } => {
                     let bx: std.Box<RhkLiveBox> = move slot
                     let sl: [RhkLiveBox] = std.Box.view_of_mut<RhkLiveBox>(mut bx)
-                    sl[0u64].world_status = RhkWorldStatus.Absent
-                    sl[0u64].pending_gpu_release = true
                     rhk_ensure_clot_data_loaded(mut sl[0u64])
                     rhk_release_box(handle, persisted, move bx)
                 }
@@ -9213,7 +9303,7 @@ pub fn on_world_load() -> bool needs {
         return false
     }
     let (sf_len, sf_hash): (u64, u64) = rhk_sf_digest(next_state.world.ext_withdrawal_shortfalls.view_of())
-    let _gen: u64 = rhk_replace_live_box(move next_state, true, needs_rssf_clear)
+    let _gen: u64 = rhk_replace_live_box(move next_state, true, needs_rssf_clear, RhkWorldStatus.Loaded, true)
     match rhk_try_claim_box() {
         .Ready { handle, persisted, slot } => {
             let bx: std.Box<RhkLiveBox> = move slot
@@ -9443,23 +9533,51 @@ priv fn rhk_on_item_action_live_body(
         }
         return rc
     }
-    let (mres, staged_open): (RsHandheldMetaActionResult, Option<RlhStagedHandheldOpen>) =
-        rlh_dispatch_hook_item_action_staged(
-            mut box_val.state,
-            mut frame,
-            live.meta_id,
-        )
-    let preferred_slot: u16 = if box_val.active_handheld_is_portable
+    let was_same_pg: bool = box_val.active_handheld_is_portable
         && box_val.active_handheld_pid == actor.to_u32()
         && box_val.active_handheld_hand == live.hand
         && box_val.active_handheld_item_hash == live.item_hash
         && box_val.active_handheld_meta_id == live.meta_id
-    {
-        box_val.active_handheld_slot
-    } else {
-        RHK_NO_PLAYER_SLOT
+    let preferred_slot: u16 = if was_same_pg { box_val.active_handheld_slot } else { RHK_NO_PLAYER_SLOT }
+    let in_meta_id: u32 = live.meta_id
+    let can_open_screen: bool = rhk_item_hash_can_open_screen(live.item_hash)
+        && ((flags & RS_ITEM_ACT_FLAG_SNEAK) == 0u8 || !has_block)
+    if can_open_screen {
+        if !rhk_prepare_for_screen_open(mut box_val, false) {
+            box_val.state.local_session_player_id = prev_local_pid
+            return RS_ACTION_RES_FAIL
+        }
+        if was_same_pg {
+            in_meta_id = box_val.active_handheld_meta_id
+        }
+        if live.player_id != 0u32
+            && box_val.state.active_screen == RsActiveScreen.None
+            && box_val.state.session_players.len() == 0u64
+        {
+            box_val.state.local_session_player_id = actor
+        }
     }
-    let effective_meta: u32 = if mres.meta_changed { mres.new_meta_id } else { live.meta_id }
+    let (mres, staged_open): (RsHandheldMetaActionResult, Option<RlhStagedHandheldOpen>) =
+        rlh_dispatch_hook_item_action_staged(
+            mut box_val.state,
+            mut frame,
+            in_meta_id,
+        )
+    if (mres.base.opened_screen_id != 0u32 || staged_open.is_some())
+        && !rhk_prepare_for_screen_open(mut box_val, false)
+    {
+        if mres.meta_changed {
+            let _: bool = rs_finish_handheld_meta_transition(
+                mut box_val.state.components,
+                in_meta_id,
+                mres.new_meta_id,
+                false,
+            )
+        }
+        box_val.state.local_session_player_id = prev_local_pid
+        return RS_ACTION_RES_FAIL
+    }
+    let effective_meta: u32 = if mres.meta_changed { mres.new_meta_id } else { in_meta_id }
     let meta_committed: bool = false
     let written_slot: u16 = RHK_NO_PLAYER_SLOT
     if mres.meta_changed {
@@ -9468,7 +9586,7 @@ priv fn rhk_on_item_action_live_body(
             actor.to_u32(),
             live.hand,
             live.item_hash,
-            live.meta_id,
+            in_meta_id,
             mres.new_meta_id,
             preferred_slot,
         )
@@ -9478,7 +9596,7 @@ priv fn rhk_on_item_action_live_body(
         }
         let _: bool = rs_finish_handheld_meta_transition(
             mut box_val.state.components,
-            live.meta_id,
+            in_meta_id,
             mres.new_meta_id,
             meta_committed,
         )
@@ -9562,10 +9680,18 @@ priv fn rhk_on_item_action_staged_body(
         }
         return rc
     }
+    if rhk_item_hash_can_open_screen(staged_hash) {
+        if !rhk_prepare_for_screen_open(mut box_val, false) {
+            return RS_ACTION_RES_FAIL
+        }
+    }
     let res: RsHookItemActionResult = rs_hooks_item_action(mut box_val.state, mut frame[0u64..used])
     if res.handled {
         if res.opened_screen_id != 0u32 {
             box_val.ui_state.overlay = RsGuiSdkOverlay.None
+            box_val.ui_state.pending_focus_search = false
+            box_val.ui_state.text_input_focused = false
+            box_val.pending_srv_close = false
             box_val.prev_esc_down = false
         }
         let _: bool = marrow.Save.save_blob(RS_SAVE_KEY_ITEM_ACTION, frame[0u64..used])
@@ -9889,6 +10015,7 @@ priv fn rhk_build_vfs_stitched_atlas(
     let max_slots: u32 = cols * (atlas_h / 16u32)
     let pixels: Vec<u8> = Vec.filled<u8>(atlas_w.to_u64() * atlas_h.to_u64() * 4u64, 0u8)
     let table: RsAtlasUvs = RsAtlasUvs.new()
+    RsAtlasUvs.set_page0_dims(mut table, atlas_w, atlas_h)
     let slot: u32 = 0u32
     let pi: u64 = 0u64
     while pi < paths.len() && slot < max_slots {

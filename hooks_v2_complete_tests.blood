@@ -318,7 +318,7 @@ priv fn rhc_interact(
     z: i32,
     flags: u32,
     item_hash: u64,
-) -> bool needs { marrow.Core, marrow.WorldWrite, marrow.Save } {
+) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     marrow.sim_set_event_context(sim, rhc_ev(RHC_HOOK_BLOCK_INTERACT, RHC_DIM, x, y, z, world_pool.FACE_UP, 0u8, flags, RHC_PID, 0u64, item_hash, 0u32))
     on_block_interact()
 }
@@ -1603,6 +1603,15 @@ test "rs_264_fix_world_load_absent_clears_screen_and_failed_blocks_overwrite" {
         assert !on_world_load()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
         assert !rs_live_state_snapshot().has_world
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.world_status == RhkWorldStatus.Failed
+                assert bv.pending_gpu_release
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
         assert !on_world_save()
         let check_buf: [u8; 8] = [0u8; 8]
         assert marrow.Save.load_blob(rhk_world_blob_key(), mut check_buf) == 8i64
@@ -1616,5 +1625,205 @@ test "rs_264_fix_world_load_absent_clears_screen_and_failed_blocks_overwrite" {
         assert rhk_world_blob_probe() == -1i64
         on_shutdown()
         assert rhk_world_blob_probe() == -1i64
+    }
+}
+
+priv fn rhc_count_player_item_meta(pid: u32, key_bits: u64, meta_id: u32) -> i64 needs { marrow.WorldRead } {
+    let total: i64 = 0i64
+    let si: u16 = 0u16
+    while si < 36u16 {
+        let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, si)
+        if !marrow.stack_handle_is_empty(sh)
+            && sh.key.bits == key_bits
+            && (sh.aux_val & 0xFFFF_FFFFu64).to_u32() == meta_id
+        {
+            total += sh.amount
+        }
+        si += 1u16
+    }
+    total
+}
+
+priv fn rhc_seed_synced_carried(
+    key: resource.ResourceKey,
+    count: i32,
+    meta_id: u32,
+    sync_pid: u32,
+    set_host_cursor: bool,
+) needs { marrow.WorldWrite, marrow.Save } {
+    let cs: storage.SlotStack = storage.SlotStack.new(key.bits, count, 64i32, meta_id)
+    if set_host_cursor {
+        assert marrow.WorldWrite.set_carried(RHC_PID, marrow.StackHandle {
+            key: key
+            amount: count.to_i64()
+            aux_val: meta_id.to_u64()
+        })
+    }
+    match rhk_try_claim_existing() {
+        .Ready { handle, persisted, slot } => {
+            let bv: RhkLiveBox = move slot
+            assert RsLiveState.ensure_active_binding(mut bv.state)
+            rhk_set_active_carried(mut bv.state, cs)
+            bv.has_last_synced_carried = true
+            bv.last_synced_carried_pid = sync_pid
+            bv.last_synced_carried = cs
+            rhk_release_live_box(handle, persisted, move bv)
+        }
+        _ => assert false,
+    }
+}
+
+test "rs_264_fix_same_tick_reopen_refunds_carried_and_staged_resets" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let _peid = marrow.sim_add_player(sim, RHC_PID, RHC_DIM, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 2.0f64 })
+    let iron33: resource.ResourceKey = resource.key_with_meta(rhc_item_key("minecraft:iron_ingot"), 33u32)
+    let cpg_h: u64 = rs_canonical_block_item_key(RS_CREATIVE_PORTABLE_GRID, 0u8).id_hash
+    let cpg_k: resource.ResourceKey = rhc_item_key("refinedstorage:creative_portable_grid")
+
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        on_init()
+        assert rhc_place_live(sim, 0i32, 64i32, 0i32, world_pool.FACE_NORTH, "grid", 0u32, 0u32)
+        assert rhc_place_live(sim, 1i32, 64i32, 0i32, world_pool.FACE_NORTH, "1k_storage_block", 0u32, 0u32)
+
+        // 1. Synced carried stack: Escape defers close_local_screen, and same-tick reopen refunds it.
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        marrow.sim_set_gui_screen(sim, true, RS_SCREEN_GRID)
+        rhc_seed_synced_carried(iron33, 7i32, 33u32, RHC_PID, true)
+        marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+        on_input()
+        assert rhc_gui_open(sim)
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        assert rhc_count_player_item_meta(RHC_PID, iron33.bits, 33u32) == 7i64
+        assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+        let _: u64 = on_server_tick()
+        assert rs_live_state_snapshot().active_screen_id == RS_SCREEN_GRID.to_u16()
+
+        // 2. !has_player && host_had_carried blocks close without dropping overflow and aborts reopen.
+        marrow.sim_advance_frame(sim)
+        marrow.sim_set_gui_screen(sim, true, RS_SCREEN_GRID)
+        rhc_seed_synced_carried(iron33, 5i32, 33u32, 999u32, false)
+        marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+        on_input()
+        assert rhc_gui_open(sim)
+        assert !rhc_interact(sim, 1i32, 64i32, 0i32, 0u32, 0u64)
+        let drops0: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 { s.dropped_items.len() })
+        assert drops0 == 0u64
+        assert rhc_count_player_item_meta(RHC_PID, iron33.bits, 33u32) == 7i64
+        // Live item action reopen is also aborted while close is blocked.
+        marrow.sim_set_event_context(sim, rhc_ev(RHC_HOOK_ITEM_ACTION, RHC_DIM, 0i32, 0i32, 0i32, 6u8, 0u8, 0u32, RHC_PID, 0u64, cpg_h, 0u32))
+        assert on_item_action() == RS_ACTION_RES_FAIL
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.pending_srv_close
+                assert bv.state.active_screen == RsActiveScreen.Grid
+                assert rhk_get_active_carried(bv.state).count == 5i32
+                bv.last_synced_carried_pid = RHC_PID
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        assert marrow.WorldWrite.set_carried(RHC_PID, marrow.StackHandle { key: iron33, amount: 5i64, aux_val: 33u64 })
+        // Once the player is reachable, opening StorageBlock refunds 5 iron and closes Grid underneath.
+        assert rhc_interact(sim, 1i32, 64i32, 0i32, 0u32, 0u64)
+        assert rhc_count_player_item_meta(RHC_PID, iron33.bits, 33u32) == 12i64
+        assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.active_screen == RsActiveScreen.None
+                assert bv.ui_state.overlay == RsGuiSdkOverlay.ItemStorageBlock
+                assert !bv.pending_srv_close
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 3. Opening StorageBlock while Grid is open (no carried, no pending close) clears Grid underneath.
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        assert rhc_interact(sim, 1i32, 64i32, 0i32, 0u32, 0u64)
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.active_screen == RsActiveScreen.None
+                assert bv.ui_state.overlay == RsGuiSdkOverlay.ItemStorageBlock
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 4. on_server_tick runs pending_srv_close BEFORE pending_srv_open_handheld.
+        assert marrow.WorldWrite.set_player_slot(RHC_PID, 2u16, marrow.StackHandle { key: cpg_k, amount: 1i64, aux_val: 0u64 })
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        rhc_seed_synced_carried(iron33, 3i32, 33u32, RHC_PID, true)
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.pending_srv_close = true
+                bv.pending_srv_open_handheld = 2u8
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert rhc_count_player_item_meta(RHC_PID, iron33.bits, 33u32) == 15i64
+        assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.active_screen == RsActiveScreen.PortableGrid
+                assert !bv.pending_srv_close
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 5. Staged on_item_action refunds carried stack and clears pending_srv_close + focus flags.
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        rhc_seed_synced_carried(iron33, 2i32, 33u32, RHC_PID, true)
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.pending_srv_close = true
+                bv.ui_state.pending_focus_search = true
+                bv.ui_state.text_input_focused = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let frame: [u8; 1600] = [0u8; 1600]
+        wire.put_u64_le(mut frame, wire.HF_COMBAT_LOOT_ACTOR, RHC_PID.to_u64())
+        wire.put_u64_le(mut frame, wire.HF_COMBAT_LOOT_HASH, cpg_h)
+        frame[wire.HF_COMBAT_LOOT_FLAGS] = 0u8
+        wire.put_i32_le(mut frame, wire.HF_DIMENSION_ID, RHC_DIM)
+        wire.put_u64_le(mut frame, wire.HF_PLAYER_BLOCK_POS, marrow.pack_block_pos(0i32, 64i32, 2i32))
+        assert marrow.Save.save_blob(RS_SAVE_KEY_ITEM_ACTION, frame)
+        marrow.sim_set_event_context(sim, marrow.event_context_empty())
+        assert on_item_action() == RS_ACTION_RES_SUCCESS
+        assert rhc_count_player_item_meta(RHC_PID, iron33.bits, 33u32) == 17i64
+        assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.active_screen == RsActiveScreen.PortableGrid
+                assert !bv.pending_srv_close
+                assert !bv.ui_state.pending_focus_search
+                assert !bv.ui_state.text_input_focused
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 6. Live on_item_action reopen also refunds carried stack before opening PortableGrid.
+        let cpg_meta: u32 = (marrow.WorldRead.player_slot_get(RHC_PID, 2u16).aux_val & 0xFFFF_FFFFu64).to_u32()
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        rhc_seed_synced_carried(iron33, 1i32, 33u32, RHC_PID, true)
+        marrow.sim_set_event_context(sim, rhc_ev(RHC_HOOK_ITEM_ACTION, RHC_DIM, 0i32, 0i32, 0i32, 6u8, 0u8, 0u32, RHC_PID, 0u64, cpg_h, cpg_meta))
+        assert on_item_action() == RS_ACTION_RES_SUCCESS
+        assert rhc_count_player_item_meta(RHC_PID, iron33.bits, 33u32) == 18i64
+        assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+        on_shutdown()
     }
 }
