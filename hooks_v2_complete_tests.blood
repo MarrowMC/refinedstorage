@@ -914,8 +914,10 @@ test "rs_hooks_v2_orientation_raw_xxh64_portbus_crafting_and_transfer_guard" {
         // Vanilla recipes from host config must NOT be serialized into the world save blob.
         assert chk.world.recipes.recipes.len() == 0u64
         assert on_world_load()
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
 
-        // 2. While Importer screen (not CraftingGrid/PatternGrid) is open, on_net_c2s must NOT pop marrow:recipe_transfer!
+        // 2. Re-open Importer (not CraftingGrid/PatternGrid); on_net_c2s must NOT pop marrow:recipe_transfer!
+        assert rhc_interact(sim, 4i32, 64i32, -1i32, 0u32, 0u64)
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_IO_ID}"
         rhc_send_jei_transfer(sim, 0u32, 0u32, 0u32, 777u32, 0u64, net.TransferMode.CraftOne)
         assert on_net_c2s() == 0u32
@@ -1836,6 +1838,225 @@ test "rs_264_fix_same_tick_reopen_refunds_carried_and_staged_resets" {
         assert on_item_action() == RS_ACTION_RES_SUCCESS
         assert rhc_count_player_item_meta(RHC_PID, iron33.bits, 33u32) == 18i64
         assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+        on_shutdown()
+    }
+}
+
+test "rs_264_fix_world_load_clears_ghost_crafting_grid_and_active_screen" {
+    assert RS_CFG_ACTIVE_SCREEN == "refinedstorage.__active_screen"
+
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let _peid = marrow.sim_add_player(sim, RHC_PID, RHC_DIM, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 2.0f64 })
+    let iron: resource.ResourceKey = rhc_item_key("minecraft:iron_ingot")
+
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        // Stale legacy key from an older config/refinedstorage.bcfg must be ignored.
+        marrow.Save.cfg_set("refinedstorage.active_screen", "2")
+        marrow.Save.cfg_set(RS_CFG_ACTIVE_SCREEN, "2")
+        on_init()
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
+        rhc_clear_ui(sim)
+        assert !on_hud_2d()
+
+        // 1. Open Crafting Grid, type "ender", save world, reload via on_world_load.
+        assert rhc_place_live(sim, 0i32, 64i32, 0i32, world_pool.FACE_SOUTH, "crafting_grid", 0u32, 0u32)
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_CRAFTING_GRID}"
+        rhc_clear_ui(sim)
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            s.input_values.insert("grid_search", "ender")
+        })
+        assert on_hud_2d()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.active_screen == RsActiveScreen.Grid
+                assert bv.state.grid_kind == RsGridKind.Crafting
+                assert bv.state.grid.query == "ender"
+                bv.ui_state.text_input_focused = true
+                bv.ui_state.pending_focus_search = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        assert on_world_save()
+
+        // Direct save-codec loader still preserves persisted screen state for unit callers.
+        let codec_probe: RsLiveState = RsLiveState.new()
+        assert rs_hooks_world_load(mut codec_probe)
+        assert codec_probe.active_screen == RsActiveScreen.Grid
+        assert codec_probe.grid.query == "ender"
+
+        // Fresh world join via on_world_load must close the screen and emit zero HUD draws.
+        reset_rs_live_state()
+        marrow.Save.cfg_set("refinedstorage.active_screen", "2")
+        assert on_world_load()
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
+        assert rs_live_state_snapshot().active_screen_id == 0u16
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.active_screen == RsActiveScreen.None
+                assert bv.ui_state.overlay == RsGuiSdkOverlay.None
+                assert bv.state.active_core_binding.is_none()
+                assert bv.state.active_device_binding.is_none()
+                assert !bv.pending_srv_close
+                assert !bv.host_screen_seen_open
+                assert !bv.ui_state.text_input_focused
+                assert !bv.ui_state.pending_focus_search
+                assert net.ScreenSessionTable.get(bv.state.sessions, bv.state.local_session_player_id).is_none()
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        rhc_clear_ui(sim)
+        assert !on_hud_2d()
+        let emitted_after_load: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 {
+            s.surfaces.len() + s.glyphs.len() + s.tree.len()
+        })
+        assert emitted_after_load == 0u64
+
+        // Re-saving after clearing must satisfy the MTLV active_screen == None session invariant.
+        let _: u64 = on_server_tick()
+        assert on_world_save()
+        reset_rs_live_state()
+        assert on_world_load()
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
+
+        // 2. ui.marrow_screen_open "0" (pre-ack) -> "1" -> "0" suppresses ghost draw and refunds carried.
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            let _ = s.config.insert("ui.marrow_screen_open", "0")
+        })
+        rhc_clear_ui(sim)
+        assert on_hud_2d()
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            let _ = s.config.insert("ui.marrow_screen_open", "1")
+        })
+        rhc_clear_ui(sim)
+        assert on_hud_2d()
+        rhc_seed_synced_carried(iron, 4i32, 0u32, RHC_PID, true)
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+            let _ = s.config.insert("ui.marrow_screen_open", "0")
+        })
+        rhc_clear_ui(sim)
+        assert !on_hud_2d()
+        let emitted_after_dismiss: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut s: marrow.SimState| -> u64 {
+            s.surfaces.len() + s.glyphs.len() + s.tree.len()
+        })
+        assert emitted_after_dismiss == 0u64
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
+        let _: u64 = on_server_tick()
+        assert rs_live_state_snapshot().active_screen_id == 0u16
+        assert rhc_count_player_item(RHC_PID, iron) == 4i64
+        assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+
+        // 3. Clearing a restored screen with a non-empty carried stack queues it until on_server_tick refunds it.
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                rhk_set_active_carried(mut bv.state, storage.SlotStack.new(iron.bits, 3i32, 64i32, 0u32))
+                rhk_clear_restored_screen_state(mut bv)
+                assert bv.state.active_screen == RsActiveScreen.None
+                assert bv.pending_reload_carried.count == 3i32
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert rhc_count_player_item(RHC_PID, iron) == 7i64
+
+        // 4. on_shutdown refunds a carried stack before saving and clears RS_CFG_ACTIVE_SCREEN.
+        assert rhc_interact(sim, 0i32, 64i32, 0i32, 0u32, 0u64)
+        rhc_seed_synced_carried(iron, 2i32, 0u32, RHC_PID, true)
+        on_shutdown()
+        assert rhc_count_player_item(RHC_PID, iron) == 9i64
+        assert marrow.stack_handle_is_empty(rhc_cursor(sim, RHC_PID))
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
+    }
+}
+
+test "rs_264_fix_grid_active_block_state_syncs_with_creative_controller" {
+    assert rhk_replace_active_prop("refinedstorage:grid[active=false,facing=south]", true)
+        == .Some("refinedstorage:grid[active=true,facing=south]")
+    assert rhk_replace_active_prop("refinedstorage:grid[active=true,facing=south]", false)
+        == .Some("refinedstorage:grid[active=false,facing=south]")
+    assert rhk_replace_active_prop("refinedstorage:foo[my_active=false,active=false,facing=north]", true)
+        == .Some("refinedstorage:foo[my_active=false,active=true,facing=north]")
+    assert rhk_replace_active_prop("refinedstorage:cable", true) is .None
+    assert rhk_replace_active_prop("refinedstorage:disk_drive[facing=north]", true) is .None
+
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let _peid = marrow.sim_add_player(sim, RHC_PID, RHC_DIM, marrow.Vec3d { x: -329.5f64, y: 81.0f64, z: 92.5f64 })
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, 201u32, "refinedstorage:grid[active=false,facing=south]", true, 0u32, 1.9f32, no_boxes)
+    marrow.sim_register_block_state(sim, 202u32, "refinedstorage:grid[active=true,facing=south]", false, 0u32, 1.9f32, no_boxes)
+    marrow.sim_register_block_state(sim, 203u32, "refinedstorage:crafting_grid[active=false,facing=north]", true, 0u32, 1.9f32, no_boxes)
+    marrow.sim_register_block_state(sim, 204u32, "refinedstorage:crafting_grid[active=true,facing=north]", false, 0u32, 1.9f32, no_boxes)
+
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        on_init()
+
+        // Exact live topology: creative_controller -> 2 cables -> grid (facing south).
+        assert rhc_place_live(sim, -332i32, 81i32, 90i32, world_pool.FACE_UP, "creative_controller", 0u32, 0u32)
+        assert rhc_place_live(sim, -331i32, 81i32, 90i32, world_pool.FACE_UP, "cable", 0u32, 0u32)
+        assert rhc_place_live(sim, -330i32, 81i32, 90i32, world_pool.FACE_UP, "cable", 0u32, 0u32)
+        assert rhc_place_live(sim, -329i32, 81i32, 90i32, world_pool.FACE_SOUTH, "grid", 201u32, world_pool.FACE_SOUTH.to_u32() << 8u32)
+        marrow.WorldWrite.set_block(RHC_DIM, -329i32, 81i32, 90i32, 201u32)
+
+        // Unconnected crafting_grid must stay active=false.
+        assert rhc_place_live(sim, -320i32, 81i32, 90i32, world_pool.FACE_NORTH, "crafting_grid", 203u32, world_pool.FACE_NORTH.to_u32() << 8u32)
+        marrow.WorldWrite.set_block(RHC_DIM, -320i32, 81i32, 90i32, 203u32)
+
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, -329i32, 81i32, 90i32) == 202u32
+        assert marrow.WorldRead.get_block(RHC_DIM, -320i32, 81i32, 90i32) == 203u32
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let .Some(gnid) = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, -329i32, 81i32, 90i32) else {
+                    assert false; rhk_release_live_box(handle, persisted, move bv); return
+                }
+                assert bv.state.world.nodes.active[gnid.to_u64()]
+                let .Some(unid) = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, -320i32, 81i32, 90i32) else {
+                    assert false; rhk_release_live_box(handle, persisted, move bv); return
+                }
+                assert !bv.state.world.nodes.active[unid.to_u64()]
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // Delayed world mirror: connected crafting_grid placed while mirror still reads 0 retries on next tick.
+        assert rhc_place_live(sim, -329i32, 81i32, 91i32, world_pool.FACE_NORTH, "crafting_grid", 203u32, world_pool.FACE_NORTH.to_u32() << 8u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, -329i32, 81i32, 91i32) == 0u32
+        marrow.WorldWrite.set_block(RHC_DIM, -329i32, 81i32, 91i32, 203u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, -329i32, 81i32, 91i32) == 204u32
+
+        // Breaking a cable disconnects both grids and flips their BlockState back to active=false.
+        assert rhc_break(sim, -330i32, 81i32, 90i32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, -329i32, 81i32, 90i32) == 201u32
+        assert marrow.WorldRead.get_block(RHC_DIM, -329i32, 81i32, 91i32) == 203u32
+
+        // Reloading the chunk invalidates the per-node cache and resyncs a stale host BlockState.
+        marrow.WorldWrite.set_block(RHC_DIM, -329i32, 81i32, 90i32, 202u32)
+        let cev: marrow.EventContext = marrow.event_context_empty()
+        cev.hook_id = 23u16
+        cev.dim = RHC_DIM
+        cev.cx = rhk_chunk_coord(-329i32)
+        cev.cz = rhk_chunk_coord(90i32)
+        marrow.sim_set_event_context(sim, cev)
+        assert on_chunk_load()
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, -329i32, 81i32, 90i32) == 201u32
         on_shutdown()
     }
 }
