@@ -423,6 +423,12 @@ pub struct RsGuiSdkUiState {
     pub pending_jei_category: str
     /// `true` when the last frame requested closing the active top-level screen.
     pub pending_close_screen: bool
+    /// Real item stacks thrown via `Drop` (`Q` / `Ctrl+Q`) awaiting server-side `WorldWrite.drop_item`.
+    pub pending_dropped_items: Vec<storage.SlotStack>
+    priv pending_drop_player_slots: Vec<i32>
+    priv pending_player_swaps: Vec<(u8, u8)>
+    priv pending_container_swaps: Vec<RgsPendingContainerSwap>
+    priv locked_player_slot: i32
     /// Scratch buffer for modified search text detected during `rs_gui_sdk_render`.
     pub pending_search_query: str
     /// `true` when `pending_search_query` should overwrite `st.grid.query` on apply.
@@ -517,6 +523,11 @@ pub fn RsGuiSdkUiState.new() -> RsGuiSdkUiState {
         jei_transfer_pending: false
         pending_jei_category: ""
         pending_close_screen: false
+        pending_dropped_items: Vec.new<storage.SlotStack>()
+        pending_drop_player_slots: Vec.new<i32>()
+        pending_player_swaps: Vec.new<(u8, u8)>()
+        pending_container_swaps: Vec.new<RgsPendingContainerSwap>()
+        locked_player_slot: -1i32
         pending_search_query: ""
         pending_search_dirty: false
         pending_detector_text: ""
@@ -1897,6 +1908,16 @@ priv fn rgs_slot_stack_to_view_with_meta(
     rgs_item_view_with_meta(meta, stack.item_hash, "", stack.meta_id, amt, false, is_ghost)
 }
 
+priv const RGS_ACT_UNSUPPORTED: u8 = 7u8
+priv const RGS_ACT_DROP_ONE: u8 = 8u8
+priv const RGS_ACT_DROP_ALL: u8 = 9u8
+priv const RGS_ACT_PICKUP_ALL_MATCHING: u8 = 10u8
+priv const RGS_ACT_HOTBAR_BASE: u8 = 16u8
+priv const RGS_ACT_HOTBAR_MAX: u8 = 24u8
+
+// Encodes `marrow.SlotAction` into `RsGuiSdkAction.sub` without changing its layout.
+// `.Clone` and `.QuickCraft` (multi-frame drag-split) are intentionally left unmapped as
+// `RGS_ACT_UNSUPPORTED` (no-op) in the live `gui_sdk` path.
 priv fn rgs_encode_slot_action(act: marrow.SlotAction) -> u8 {
     match act {
         .None => 0u8,
@@ -1905,20 +1926,293 @@ priv fn rgs_encode_slot_action(act: marrow.SlotAction) -> u8 {
         .PlaceAll => 3u8,
         .PlaceOne => 4u8,
         .QuickMove => 5u8,
-        .HotbarSwap { .. } => 6u8,
-        _ => 7u8,
+        .HotbarSwap { bar_slot } => if bar_slot < 9u8 {
+            RGS_ACT_HOTBAR_BASE + bar_slot
+        } else {
+            RGS_ACT_UNSUPPORTED
+        },
+        .Drop { full_stack } => if full_stack { RGS_ACT_DROP_ALL } else { RGS_ACT_DROP_ONE },
+        .PickupAllMatching => RGS_ACT_PICKUP_ALL_MATCHING,
+        .Clone => RGS_ACT_UNSUPPORTED,
+        .QuickCraft { .. } => RGS_ACT_UNSUPPORTED,
     }
 }
 
-priv fn rgs_decode_storage_slot_action(code: u8) -> Option<(storage.SlotAction, i32)> {
+@derive(Copy, Eq)
+priv struct RgsPendingContainerSwap {
+    pub player_slot: u8
+    pub is_device: bool
+    pub container_slot: u16
+    pub prev_container: storage.SlotStack
+    pub next_container: storage.SlotStack
+    pub prev_cg_key: u64
+}
+
+priv fn rgs_is_primary_slot_code(code: u8) -> bool {
+    (code >= 1u8 && code <= 5u8) || code == RGS_ACT_PICKUP_ALL_MATCHING
+}
+
+priv fn rgs_player_slot_is_locked_portable(st: RsLiveState, ui_st: RsGuiSdkUiState, slot_idx: u64) -> bool {
+    if ui_st.locked_player_slot >= 0i32 && slot_idx == ui_st.locked_player_slot.to_u64() {
+        return true
+    }
+    if st.active_screen == RsActiveScreen.PortableGrid && ui_st.locked_player_slot < 0i32 {
+        let cur: resource.ResourceStack = resource.Inventory.get(st.player_inv, slot_idx)
+        if !resource.stack_is_empty(cur) {
+            let view: storage.SlotStack = rlh_player_inv_slot_to_stack(st, slot_idx, cur)
+            if rlh_match_portable_grid_hash(view.item_hash).is_some()
+                || rlh_match_portable_grid_hash(cur.key.bits).is_some()
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn rgs_decode_storage_slot_action_for(
+    code: u8,
+    carried_empty: bool,
+    slot_occupied: bool,
+) -> Option<(storage.SlotAction, i32)> {
+    if code >= RGS_ACT_HOTBAR_BASE && code <= RGS_ACT_HOTBAR_MAX {
+        return .Some((storage.SlotAction.SwapHotbar, (code - RGS_ACT_HOTBAR_BASE).to_i32()))
+    }
     match code {
         1u8 => .Some((storage.SlotAction.PickupLeft, 0i32)),
         2u8 => .Some((storage.SlotAction.PickupRight, 0i32)),
         3u8 => .Some((storage.SlotAction.PickupLeft, 0i32)),
         4u8 => .Some((storage.SlotAction.PickupRight, 0i32)),
         5u8 => .Some((storage.SlotAction.QuickMove, 0i32)),
+        8u8 => .Some((storage.SlotAction.ThrowOne, 0i32)),
+        9u8 => .Some((storage.SlotAction.ThrowAll, 0i32)),
+        10u8 => .Some((
+            rs_guard_pickup_all_action(storage.SlotAction.PickupAll, carried_empty, slot_occupied),
+            0i32,
+        )),
         _ => Option<(storage.SlotAction, i32)>.None,
     }
+}
+
+priv fn rgs_decode_storage_slot_action(code: u8) -> Option<(storage.SlotAction, i32)> {
+    rgs_decode_storage_slot_action_for(code, false, false)
+}
+
+priv fn rgs_queue_dropped_stack(mut ui_st: RsGuiSdkUiState, stack: storage.SlotStack, from_player_slot: i32) {
+    if storage.SlotStack.is_empty(stack) || stack.count <= 0i32 {
+        return
+    }
+    ui_st.pending_dropped_items.push(stack)
+    ui_st.pending_drop_player_slots.push(from_player_slot)
+}
+
+priv fn rgs_mask_opaque_session_slots(
+    st: RsLiveState,
+    mut sess: storage.ContainerSession,
+    mut saved: [storage.SlotStack; 36],
+) -> u64 {
+    let .Some(base) = rlh_session_player_base(sess) else {
+        return 0u64
+    }
+    let mask: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 36u64 {
+        if rlh_player_inv_slot_is_opaque(st, i) {
+            saved[i] = sess.slots[base + i]
+            sess.slots[base + i] = storage.SlotStack.empty()
+            mask = mask | (1u64 << i)
+        }
+        i += 1u64
+    }
+    mask
+}
+
+priv fn rgs_restore_opaque_session_slots(
+    mut sess: storage.ContainerSession,
+    saved: [storage.SlotStack; 36],
+    mask: u64,
+) {
+    if mask == 0u64 {
+        return
+    }
+    let .Some(base) = rlh_session_player_base(sess) else {
+        return
+    }
+    let i: u64 = 0u64
+    while i < 36u64 {
+        if (mask & (1u64 << i)) != 0u64 {
+            sess.slots[base + i] = saved[i]
+        }
+        i += 1u64
+    }
+}
+
+priv fn rgs_refresh_cg_after_pickup_all(mut st: RsLiveState) {
+    if st.active_screen != RsActiveScreen.Grid || st.grid_kind != RsGridKind.Crafting {
+        return
+    }
+    let emptied: [bool; 9] = [false; 9]
+    if st.active_core_binding is .Some(b) {
+        if b.screen == RsCoreScreen.CraftingGrid {
+            let i: u64 = 0u64
+            while i < RS_CRAFTING_MATRIX_SLOTS {
+                let sid: u64 = 36u64 + i
+                if sid < b.session.slots.len() && storage.SlotStack.is_empty(b.session.slots[sid]) {
+                    emptied[i] = true
+                }
+                i += 1u64
+            }
+        }
+    }
+    let i: u64 = 0u64
+    while i < RS_CRAFTING_MATRIX_SLOTS {
+        if emptied[i] {
+            rs_crafting_grid_clear_matrix_cache_slot(mut st, i)
+        }
+        i += 1u64
+    }
+    let _: bool = rs_crafting_grid_evaluate_output(mut st)
+}
+
+priv fn rgs_apply_player_slot_drop(
+    mut st: RsLiveState,
+    mut ui_st: RsGuiSdkUiState,
+    slot_idx: u64,
+    full_stack: bool,
+) -> bool {
+    if !storage.SlotStack.is_empty(rgs_active_carried(st))
+        || slot_idx >= resource.Inventory.slot_count(st.player_inv)
+        || rlh_player_inv_slot_is_opaque(st, slot_idx)
+        || rgs_player_slot_is_locked_portable(st, ui_st, slot_idx)
+    {
+        return false
+    }
+    let cur: resource.ResourceStack = resource.Inventory.get(st.player_inv, slot_idx)
+    if resource.stack_is_empty(cur) || cur.amount <= 0i64 {
+        return false
+    }
+    let want: i64 = if full_stack { if cur.amount > 64i64 { 64i64 } else { cur.amount } } else { 1i64 }
+    let view_before: storage.SlotStack = rlh_player_inv_slot_to_stack(st, slot_idx, cur)
+    let pulled: resource.ResourceStack = resource.Inventory.extract_at(mut st.player_inv, slot_idx, want, false)
+    if resource.stack_is_empty(pulled) || pulled.amount <= 0i64 {
+        return false
+    }
+    let drop_cnt: i32 = if pulled.amount > 64i64 { 64i32 } else { pulled.amount.to_i32() }
+    let drop_hash: u64 = if view_before.item_hash != 0u64 { view_before.item_hash } else { pulled.key.bits }
+    let drop_meta: u32 = if view_before.item_hash != 0u64 { view_before.meta_id } else { resource.key_meta_hash(pulled.key) }
+    let drop_max: i32 = if view_before.max_stack > 0i32 { view_before.max_stack } else { rlh_item_max_stack(st, pulled.key, drop_hash) }
+    rgs_queue_dropped_stack(mut ui_st, storage.SlotStack.new(drop_hash, drop_cnt, drop_max, drop_meta), slot_idx.to_i32())
+    if st.player_inv_slots_valid && slot_idx < RS_PLAYER_INV_SLOTS.to_u64() {
+        let after: resource.ResourceStack = resource.Inventory.get(st.player_inv, slot_idx)
+        st.player_inv_slots[slot_idx] = rlh_player_inv_slot_to_stack(st, slot_idx, after)
+    }
+    rs_sync_active_session_from_player_inv(mut st)
+    rlh_bump_local_rev(mut st)
+    true
+}
+
+priv fn rgs_apply_player_slot_hotbar_swap(
+    mut st: RsLiveState,
+    mut ui_st: RsGuiSdkUiState,
+    slot_idx: u64,
+    bar_slot: u64,
+) -> bool {
+    let hb_idx: u64 = 27u64 + bar_slot
+    let n: u64 = resource.Inventory.slot_count(st.player_inv)
+    if bar_slot >= 9u64 || slot_idx >= n || hb_idx >= n || slot_idx == hb_idx {
+        return false
+    }
+    if rlh_player_inv_slot_is_opaque(st, slot_idx)
+        || rlh_player_inv_slot_is_opaque(st, hb_idx)
+        || rgs_player_slot_is_locked_portable(st, ui_st, slot_idx)
+        || rgs_player_slot_is_locked_portable(st, ui_st, hb_idx)
+    {
+        return false
+    }
+    let a: resource.ResourceStack = resource.Inventory.get(st.player_inv, slot_idx)
+    let b: resource.ResourceStack = resource.Inventory.get(st.player_inv, hb_idx)
+    if a.key.bits == b.key.bits && a.amount == b.amount {
+        return false
+    }
+    resource.Inventory.set(mut st.player_inv, slot_idx, b)
+    resource.Inventory.set(mut st.player_inv, hb_idx, a)
+    if st.player_inv_slots_valid && slot_idx < RS_PLAYER_INV_SLOTS.to_u64() && hb_idx < RS_PLAYER_INV_SLOTS.to_u64() {
+        let sa: storage.SlotStack = st.player_inv_slots[slot_idx]
+        st.player_inv_slots[slot_idx] = st.player_inv_slots[hb_idx]
+        st.player_inv_slots[hb_idx] = sa
+    }
+    ui_st.pending_player_swaps.push((slot_idx.to_u8(), hb_idx.to_u8()))
+    rs_sync_active_session_from_player_inv(mut st)
+    rlh_bump_local_rev(mut st)
+    true
+}
+
+priv fn rgs_apply_player_slot_pickup_all(mut st: RsLiveState, slot_idx: u64) -> bool {
+    if slot_idx >= RS_PLAYER_INV_SLOTS.to_u64() || rlh_player_inv_slot_is_opaque(st, slot_idx) {
+        return false
+    }
+    if st.active_core_binding.is_some() {
+        let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
+        if b_opt is .Some(b) {
+            let did: bool = false
+            if rlh_session_player_base(b.session) is .Some(base) {
+                let saved: [storage.SlotStack; 36] = [storage.SlotStack.empty(); 36]
+                let mask: u64 = rgs_mask_opaque_session_slots(st, mut b.session, mut saved)
+                let cr: storage.ClickResult = storage.apply_click(
+                    mut b.session,
+                    b.session.screen_rev,
+                    (base + slot_idx).to_i32(),
+                    storage.SlotAction.PickupAll,
+                    0i32,
+                    b.is_creative,
+                    true,
+                )
+                rgs_restore_opaque_session_slots(mut b.session, saved, mask)
+                if cr.changed {
+                    rlh_sync_player_inv_from_session(mut st, b.session)
+                    did = true
+                }
+            }
+            st.active_core_binding = .Some(move b)
+            if did {
+                rgs_refresh_cg_after_pickup_all(mut st)
+                rlh_bump_local_rev(mut st)
+            }
+            return did
+        }
+    } else if st.active_device_binding.is_some() {
+        let db_opt: Option<RsDeviceBinding> = std.mem.replace(mut st.active_device_binding, Option<RsDeviceBinding>.None)
+        if db_opt is .Some(db) {
+            let did: bool = false
+            if rlh_session_player_base(db.session) is .Some(base) {
+                let saved: [storage.SlotStack; 36] = [storage.SlotStack.empty(); 36]
+                let mask: u64 = rgs_mask_opaque_session_slots(st, mut db.session, mut saved)
+                let flags: RsClickFlags = RsClickFlags { is_creative: false, can_reach: true }
+                let target_sid: i32 = (base + slot_idx).to_i32()
+                let cr: storage.ClickResult = if db.screen == RsActiveScreen.Crafter {
+                    rs_crafter_apply_click(mut db.session, db.session.screen_rev, target_sid, storage.SlotAction.PickupAll, 0i32, flags)
+                } else if db.screen == RsActiveScreen.AutocrafterManager {
+                    rs_acm_apply_click(st.acm_state, mut db.session, db.session.screen_rev, target_sid, storage.SlotAction.PickupAll, 0i32, flags)
+                } else {
+                    rs_device_apply_click(mut db.session, db.session.screen_rev, target_sid, storage.SlotAction.PickupAll, 0i32, flags)
+                }
+                rgs_restore_opaque_session_slots(mut db.session, saved, mask)
+                if db.screen == RsActiveScreen.AutocrafterManager && cr.status == storage.ClickStatus.Applied {
+                    rs_acm_commit_window(db.session, mut st.acm_state)
+                }
+                if cr.changed {
+                    rlh_sync_player_inv_from_session(mut st, db.session)
+                    did = true
+                }
+            }
+            st.active_device_binding = .Some(move db)
+            if did {
+                rlh_bump_local_rev(mut st)
+            }
+            return did
+        }
+    }
+    false
 }
 
 /// Emits a real `marrow.Ui.slot_ex` (routing to `ui.item_slot` with `count_i64`).
@@ -5419,7 +5713,9 @@ pub fn rs_gui_sdk_apply_action(
         .None => changed,
         .UiChanged => true,
         .GridClick => {
-            if act.slot >= 0i32 && act.slot < RS_GRID_PLAYER_SLOT_BASE.to_i32() {
+            if !rgs_is_primary_slot_code(act.sub) {
+                changed
+            } else if act.slot >= 0i32 && act.slot < RS_GRID_PLAYER_SLOT_BASE.to_i32() {
                 let shift: bool = (act.flags & RS_ACT_FLAG_SHIFT) != 0u8
                 let target_slot: u16 = act.slot.to_u16()
                 if act.key != 0u64 && storage.SlotStack.is_empty(rgs_active_carried(st)) {
@@ -5444,76 +5740,233 @@ pub fn rs_gui_sdk_apply_action(
             true
         },
         .PlayerSlotClick => {
-            if st.active_screen == RsActiveScreen.Grid && act.slot >= 0i32 && act.slot < 36i32 {
-                let ok: bool = handle_rs_screen_click(mut st, rs_screen_id(RsActiveScreen.Grid), st.screen_rev, RS_GRID_PLAYER_SLOT_BASE + act.slot.to_u16(), act.sub == 5u8)
+            if act.slot < 0i32 || act.slot >= 36i32 {
+                return changed
+            }
+            let pidx: u64 = act.slot.to_u64()
+            if act.sub == RGS_ACT_DROP_ONE || act.sub == RGS_ACT_DROP_ALL {
+                let ok: bool = rgs_apply_player_slot_drop(mut st, mut ui_st, pidx, act.sub == RGS_ACT_DROP_ALL)
+                return changed || ok
+            }
+            if act.sub >= RGS_ACT_HOTBAR_BASE && act.sub <= RGS_ACT_HOTBAR_MAX {
+                let ok: bool = rgs_apply_player_slot_hotbar_swap(mut st, mut ui_st, pidx, (act.sub - RGS_ACT_HOTBAR_BASE).to_u64())
+                return changed || ok
+            }
+            let eff_sub: u8 = act.sub
+            if eff_sub == RGS_ACT_PICKUP_ALL_MATCHING {
+                let carried_empty: bool = storage.SlotStack.is_empty(rgs_active_carried(st))
+                let slot_occ: bool = rlh_player_inv_slot_is_opaque(st, pidx)
+                    || !resource.stack_is_empty(resource.Inventory.get(st.player_inv, pidx))
+                if !carried_empty && !slot_occ {
+                    let ok: bool = rgs_apply_player_slot_pickup_all(mut st, pidx)
+                    return changed || ok
+                }
+                eff_sub = 1u8
+            }
+            if !rgs_is_primary_slot_code(eff_sub) {
+                return changed
+            }
+            if st.active_screen == RsActiveScreen.Grid {
+                let ok: bool = handle_rs_screen_click(mut st, rs_screen_id(RsActiveScreen.Grid), st.screen_rev, RS_GRID_PLAYER_SLOT_BASE + act.slot.to_u16(), eff_sub == 5u8)
                 changed || ok
-            } else if st.active_screen == RsActiveScreen.Drive && act.slot >= 0i32 && act.slot < 36i32 {
-                let ok: bool = rs_drive_click_player_slot(mut st, act.slot.to_u64(), act.sub == 5u8)
-                changed || ok
-            } else if act.slot >= 0i32 && act.slot < 36i32 {
-                let ok: bool = rs_screen_click_player_slot(mut st, act.slot.to_u64())
+            } else if st.active_screen == RsActiveScreen.Drive {
+                let ok: bool = rs_drive_click_player_slot(mut st, pidx, eff_sub == 5u8)
                 changed || ok
             } else {
-                changed
+                let ok: bool = rs_screen_click_player_slot(mut st, pidx)
+                changed || ok
             }
         },
         .ContainerSlotClick => {
             if st.active_screen == RsActiveScreen.Drive && ui_st.overlay == RsGuiSdkOverlay.None && (act.flags & RS_ACT_FLAG_GHOST) == 0u8 && act.slot >= 36i32 && act.slot < 44i32 {
+                if !rgs_is_primary_slot_code(act.sub) {
+                    return changed
+                }
                 let ok: bool = rs_drive_click_disk_slot(mut st, (act.slot - 36i32).to_u64(), act.sub == 5u8)
                 return changed || ok
             }
             if (act.flags & RS_ACT_FLAG_GHOST) != 0u8 {
+                if !rgs_is_primary_slot_code(act.sub) {
+                    return changed
+                }
                 let is_right: bool = (act.flags & RS_ACT_FLAG_RIGHT) != 0u8 || act.sub == 2u8 || act.sub == 4u8
                 let ok: bool = rgs_apply_ghost_slot_click(mut st, mut ui_st, act.slot, act.amount.to_i32(), is_right)
                 return changed || ok
             }
             if st.active_screen == RsActiveScreen.Grid && st.grid_kind == RsGridKind.Crafting && act.slot == 45i32 {
+                if !rgs_is_primary_slot_code(act.sub) {
+                    return changed
+                }
                 let crafted: u32 = rs_crafting_grid_take_output(mut st, act.sub == 5u8)
                 return changed || crafted > 0u32
             }
             if rgs_is_session_ghost_slot(st, act.slot) {
+                if !rgs_is_primary_slot_code(act.sub) {
+                    return changed
+                }
                 let is_right: bool = (act.flags & RS_ACT_FLAG_RIGHT) != 0u8 || act.sub == 2u8 || act.sub == 4u8
                 let ok: bool = rgs_apply_ghost_slot_click(mut st, mut ui_st, act.slot, -1i32, is_right)
                 return changed || ok
             }
-            if rgs_decode_storage_slot_action(act.sub) is .Some((sa, param)) {
-                if st.active_core_binding.is_some() {
-                    let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
-                    if b_opt is .Some(b) {
-                        let cr: storage.ClickResult = storage.apply_click(mut b.session, b.session.screen_rev, act.slot, sa, param, b.is_creative, true)
-                        st.active_core_binding = .Some(move b)
-                        if cr.changed {
-                            st.accepted_clicks += 1u32
-                            if st.active_screen == RsActiveScreen.Grid
-                                && st.grid_kind == RsGridKind.Crafting
+            if st.active_core_binding.is_some() {
+                let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
+                if b_opt is .Some(b) {
+                    let carried_empty: bool = storage.SlotStack.is_empty(b.session.carried)
+                    let slot_occ: bool = act.slot >= 0i32
+                        && act.slot.to_u64() < b.session.slots.len()
+                        && !storage.SlotStack.is_empty(b.session.slots[act.slot.to_u64()])
+                    let did: bool = false
+                    let was_pickup_all: bool = false
+                    if rgs_decode_storage_slot_action_for(act.sub, carried_empty, slot_occ) is .Some((sa, param)) {
+                        let blocked_opaque: bool = sa == storage.SlotAction.SwapHotbar
+                            && (param < 0i32
+                                || param >= 9i32
+                                || rlh_player_inv_slot_is_opaque(st, 27u64 + param.to_u64())
+                                || rgs_player_slot_is_locked_portable(st, ui_st, 27u64 + param.to_u64()))
+                        if !blocked_opaque {
+                            let prev_cslot: storage.SlotStack = if sa == storage.SlotAction.SwapHotbar
+                                && act.slot >= 0i32
+                                && act.slot.to_u64() < b.session.slots.len()
+                            {
+                                b.session.slots[act.slot.to_u64()]
+                            } else {
+                                storage.SlotStack.empty()
+                            }
+                            let prev_cg_key: u64 = if sa == storage.SlotAction.SwapHotbar
+                                && b.screen == RsCoreScreen.CraftingGrid
                                 && act.slot >= 36i32
                                 && act.slot < 45i32
                             {
-                                rs_crafting_grid_clear_matrix_cache_slot(mut st, (act.slot - 36i32).to_u64())
-                                let _: bool = rs_crafting_grid_evaluate_output(mut st)
+                                st.rlh_cg_matrix_keys[(act.slot - 36i32).to_u64()]
+                            } else {
+                                0u64
                             }
-                            return true
+                            let saved: [storage.SlotStack; 36] = [storage.SlotStack.empty(); 36]
+                            let mask: u64 = if sa == storage.SlotAction.PickupAll {
+                                rgs_mask_opaque_session_slots(st, mut b.session, mut saved)
+                            } else {
+                                0u64
+                            }
+                            let cr: storage.ClickResult = storage.apply_click(mut b.session, b.session.screen_rev, act.slot, sa, param, b.is_creative, true)
+                            rgs_restore_opaque_session_slots(mut b.session, saved, mask)
+                            if !storage.SlotStack.is_empty(cr.dropped) {
+                                rgs_queue_dropped_stack(mut ui_st, cr.dropped, -1i32)
+                                b.session.dropped_items.clear()
+                            }
+                            if cr.changed {
+                                if sa == storage.SlotAction.SwapHotbar
+                                    && act.slot >= 0i32
+                                    && act.slot.to_u64() < b.session.slots.len()
+                                {
+                                    ui_st.pending_container_swaps.push(RgsPendingContainerSwap {
+                                        player_slot: (27i32 + param).to_u8()
+                                        is_device: false
+                                        container_slot: act.slot.to_u16()
+                                        prev_container: prev_cslot
+                                        next_container: b.session.slots[act.slot.to_u64()]
+                                        prev_cg_key: prev_cg_key
+                                    })
+                                }
+                                if sa == storage.SlotAction.SwapHotbar
+                                    || sa == storage.SlotAction.PickupAll
+                                    || sa == storage.SlotAction.QuickMove
+                                {
+                                    rlh_sync_player_inv_from_session(mut st, b.session)
+                                }
+                                was_pickup_all = sa == storage.SlotAction.PickupAll
+                                did = true
+                            }
                         }
                     }
-                } else if st.active_device_binding.is_some() {
-                    let db_opt: Option<RsDeviceBinding> = std.mem.replace(mut st.active_device_binding, Option<RsDeviceBinding>.None)
-                    if db_opt is .Some(db) {
-                        let flags: RsClickFlags = RsClickFlags { is_creative: false, can_reach: true }
-                        let cr: storage.ClickResult = if db.screen == RsActiveScreen.Crafter {
-                            rs_crafter_apply_click(mut db.session, db.session.screen_rev, act.slot, sa, param, flags)
-                        } else if db.screen == RsActiveScreen.AutocrafterManager {
-                            rs_acm_apply_click(st.acm_state, mut db.session, db.session.screen_rev, act.slot, sa, param, flags)
-                        } else {
-                            rs_device_apply_click(mut db.session, db.session.screen_rev, act.slot, sa, param, flags)
+                    st.active_core_binding = .Some(move b)
+                    if did {
+                        st.accepted_clicks += 1u32
+                        if was_pickup_all {
+                            rgs_refresh_cg_after_pickup_all(mut st)
+                        } else if st.active_screen == RsActiveScreen.Grid
+                            && st.grid_kind == RsGridKind.Crafting
+                            && act.slot >= 36i32
+                            && act.slot < 45i32
+                        {
+                            rs_crafting_grid_clear_matrix_cache_slot(mut st, (act.slot - 36i32).to_u64())
+                            let _: bool = rs_crafting_grid_evaluate_output(mut st)
                         }
-                        if db.screen == RsActiveScreen.AutocrafterManager && cr.status == storage.ClickStatus.Applied {
-                            rs_acm_commit_window(db.session, mut st.acm_state)
+                        return true
+                    }
+                }
+            } else if st.active_device_binding.is_some() {
+                let db_opt: Option<RsDeviceBinding> = std.mem.replace(mut st.active_device_binding, Option<RsDeviceBinding>.None)
+                if db_opt is .Some(db) {
+                    let carried_empty: bool = storage.SlotStack.is_empty(db.session.carried)
+                    let slot_occ: bool = act.slot >= 0i32
+                        && act.slot.to_u64() < db.session.slots.len()
+                        && !storage.SlotStack.is_empty(db.session.slots[act.slot.to_u64()])
+                    let did: bool = false
+                    if rgs_decode_storage_slot_action_for(act.sub, carried_empty, slot_occ) is .Some((sa, param)) {
+                        let blocked_opaque: bool = sa == storage.SlotAction.SwapHotbar
+                            && (param < 0i32
+                                || param >= 9i32
+                                || rlh_player_inv_slot_is_opaque(st, 27u64 + param.to_u64())
+                                || rgs_player_slot_is_locked_portable(st, ui_st, 27u64 + param.to_u64()))
+                        if !blocked_opaque {
+                            let prev_cslot: storage.SlotStack = if sa == storage.SlotAction.SwapHotbar
+                                && act.slot >= 0i32
+                                && act.slot.to_u64() < db.session.slots.len()
+                            {
+                                db.session.slots[act.slot.to_u64()]
+                            } else {
+                                storage.SlotStack.empty()
+                            }
+                            let saved: [storage.SlotStack; 36] = [storage.SlotStack.empty(); 36]
+                            let mask: u64 = if sa == storage.SlotAction.PickupAll {
+                                rgs_mask_opaque_session_slots(st, mut db.session, mut saved)
+                            } else {
+                                0u64
+                            }
+                            let flags: RsClickFlags = RsClickFlags { is_creative: false, can_reach: true }
+                            let cr: storage.ClickResult = if db.screen == RsActiveScreen.Crafter {
+                                rs_crafter_apply_click(mut db.session, db.session.screen_rev, act.slot, sa, param, flags)
+                            } else if db.screen == RsActiveScreen.AutocrafterManager {
+                                rs_acm_apply_click(st.acm_state, mut db.session, db.session.screen_rev, act.slot, sa, param, flags)
+                            } else {
+                                rs_device_apply_click(mut db.session, db.session.screen_rev, act.slot, sa, param, flags)
+                            }
+                            rgs_restore_opaque_session_slots(mut db.session, saved, mask)
+                            if db.screen == RsActiveScreen.AutocrafterManager && cr.status == storage.ClickStatus.Applied {
+                                rs_acm_commit_window(db.session, mut st.acm_state)
+                            }
+                            if !storage.SlotStack.is_empty(cr.dropped) {
+                                rgs_queue_dropped_stack(mut ui_st, cr.dropped, -1i32)
+                                db.session.dropped_items.clear()
+                            }
+                            if cr.changed {
+                                if sa == storage.SlotAction.SwapHotbar
+                                    && act.slot >= 0i32
+                                    && act.slot.to_u64() < db.session.slots.len()
+                                {
+                                    ui_st.pending_container_swaps.push(RgsPendingContainerSwap {
+                                        player_slot: (27i32 + param).to_u8()
+                                        is_device: true
+                                        container_slot: act.slot.to_u16()
+                                        prev_container: prev_cslot
+                                        next_container: db.session.slots[act.slot.to_u64()]
+                                        prev_cg_key: 0u64
+                                    })
+                                }
+                                if sa == storage.SlotAction.SwapHotbar
+                                    || sa == storage.SlotAction.PickupAll
+                                    || sa == storage.SlotAction.QuickMove
+                                {
+                                    rlh_sync_player_inv_from_session(mut st, db.session)
+                                }
+                                did = true
+                            }
                         }
-                        st.active_device_binding = .Some(move db)
-                        if cr.changed {
-                            st.accepted_clicks += 1u32
-                            return true
-                        }
+                    }
+                    st.active_device_binding = .Some(move db)
+                    if did {
+                        st.accepted_clicks += 1u32
+                        return true
                     }
                 }
             }

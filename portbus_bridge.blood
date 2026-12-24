@@ -211,6 +211,7 @@ pub struct RsPortBusSync {
     priv iface_states: Vec<RsIfacePortState>
     priv crafter_sent: Vec<RsCrafterSent>
     priv raw_stock: Vec<RsRawWireStock>
+    priv pending_ctrl_energy: Vec<(u32, i64)>
     priv scratch_desired: Vec<RsPortBusEndpoint>
     priv scratch_keep: Vec<bool>
     priv scratch_additions: Vec<(u64, i64)>
@@ -237,6 +238,7 @@ pub fn RsPortBusSync.new() -> RsPortBusSync {
         iface_states: Vec.new<RsIfacePortState>()
         crafter_sent: Vec.new<RsCrafterSent>()
         raw_stock: Vec.new<RsRawWireStock>()
+        pending_ctrl_energy: Vec.new<(u32, i64)>()
         scratch_desired: Vec.new<RsPortBusEndpoint>()
         scratch_keep: Vec.new<bool>()
         scratch_additions: Vec.new<(u64, i64)>()
@@ -253,6 +255,91 @@ pub fn RsPortBusSync.mark_dirty(mut sync: RsPortBusSync) {
 /// Returns the number of `PortBus` endpoints currently tracked as registered by `sync`.
 pub fn RsPortBusSync.registered_count(sync: RsPortBusSync) -> u64 {
     sync.registered.len()
+}
+
+/// Returns the total unaccepted Controller FE retained by `sync` after a rejected `port_insert`
+/// rollback, waiting to be credited back as Controller capacity frees up.
+pub fn RsPortBusSync.pending_energy(sync: RsPortBusSync) -> i64 {
+    let total: i64 = 0i64
+    let i: u64 = 0u64
+    while i < sync.pending_ctrl_energy.len() {
+        total = resource.sat_add_i64(total, sync.pending_ctrl_energy[i].1)
+        i += 1u64
+    }
+    total
+}
+
+/// Returns the unaccepted Controller FE retained by `sync` for `node_id`.
+pub fn RsPortBusSync.pending_energy_for(sync: RsPortBusSync, node_id: u32) -> i64 {
+    let i: u64 = 0u64
+    while i < sync.pending_ctrl_energy.len() {
+        if sync.pending_ctrl_energy[i].0 == node_id {
+            return sync.pending_ctrl_energy[i].1
+        }
+        i += 1u64
+    }
+    0i64
+}
+
+priv fn rpb_retain_controller_energy(
+    mut w: RsWorld,
+    mut sync: RsPortBusSync,
+    node_id: u32,
+    amount: i64,
+) -> i64 {
+    if amount <= 0i64 {
+        return 0i64
+    }
+    let credited: i64 = RsWorld.add_controller_energy(mut w, node_id, amount)
+    let rem: i64 = amount - credited
+    if rem <= 0i64 {
+        return credited
+    }
+    let i: u64 = 0u64
+    while i < sync.pending_ctrl_energy.len() {
+        if sync.pending_ctrl_energy[i].0 == node_id {
+            sync.pending_ctrl_energy[i] = (node_id, resource.sat_add_i64(sync.pending_ctrl_energy[i].1, rem))
+            return credited
+        }
+        i += 1u64
+    }
+    sync.pending_ctrl_energy.push((node_id, rem))
+    credited
+}
+
+priv fn rpb_drain_pending_controller_energy(
+    mut w: RsWorld,
+    mut sync: RsPortBusSync,
+    node_id: u32,
+) -> i64 {
+    let i: u64 = 0u64
+    while i < sync.pending_ctrl_energy.len() {
+        if sync.pending_ctrl_energy[i].0 == node_id {
+            let queued: i64 = sync.pending_ctrl_energy[i].1
+            if queued <= 0i64 {
+                let last: u64 = sync.pending_ctrl_energy.len() - 1u64
+                if i < last {
+                    sync.pending_ctrl_energy[i] = sync.pending_ctrl_energy[last]
+                }
+                let _: (u32, i64) = sync.pending_ctrl_energy.pop() ?? (0u32, 0i64)
+                return 0i64
+            }
+            let credited: i64 = RsWorld.add_controller_energy(mut w, node_id, queued)
+            let rem: i64 = queued - credited
+            if rem <= 0i64 {
+                let last: u64 = sync.pending_ctrl_energy.len() - 1u64
+                if i < last {
+                    sync.pending_ctrl_energy[i] = sync.pending_ctrl_energy[last]
+                }
+                let _: (u32, i64) = sync.pending_ctrl_energy.pop() ?? (0u32, 0i64)
+            } else {
+                sync.pending_ctrl_energy[i] = (node_id, rem)
+            }
+            return credited
+        }
+        i += 1u64
+    }
+    0i64
 }
 
 /// Returns the number of non-canonical raw wire stock entries currently tracked by `sync`.
@@ -1613,6 +1700,12 @@ priv fn rpb_step_controllers(
             let x: i32 = w.nodes.x[nu]
             let y: i32 = w.nodes.y[nu]
             let z: i32 = w.nodes.z[nu]
+            if sync.pending_ctrl_energy.len() > 0u64 {
+                let drained: i64 = rpb_drain_pending_controller_energy(mut w, mut sync, nid)
+                if drained > 0i64 {
+                    stats.energy_received = resource.sat_add_i64(stats.energy_received, drained)
+                }
+            }
             let room: i64 = rpb_controller_remaining(w.nodes, ci)
             let pv: marrow.PortView = rpb_query_self(dim, x, y, z, marrow.PORT_DOMAIN_ENERGY)
             if pv.present {
@@ -1634,10 +1727,12 @@ priv fn rpb_step_controllers(
                                 take,
                                 false,
                             )
+                            let put_back: i64 = 0i64
                             if got > 0i64 {
                                 let added: i64 = RsWorld.add_controller_energy(mut w, nid, got)
                                 if added < got {
-                                    let _ = marrow.WorldWrite.port_insert(
+                                    let want_back: i64 = got - added
+                                    let raw_pb: i64 = marrow.WorldWrite.port_insert(
                                         dim,
                                         x,
                                         y,
@@ -1646,13 +1741,18 @@ priv fn rpb_step_controllers(
                                         marrow.PORT_DOMAIN_ENERGY,
                                         pv.resource_hash,
                                         pv.meta_id,
-                                        got - added,
+                                        want_back,
                                         false,
                                     )
+                                    put_back = if raw_pb <= 0i64 { 0i64 } else if raw_pb < want_back { raw_pb } else { want_back }
+                                    if put_back < want_back {
+                                        let extra: i64 = rpb_retain_controller_energy(mut w, mut sync, nid, want_back - put_back)
+                                        added = resource.sat_add_i64(added, extra)
+                                    }
                                 }
                                 stats.energy_received = resource.sat_add_i64(stats.energy_received, added)
                             }
-                            if pv.amount - got == 0i64 {
+                            if pv.amount - got == 0i64 && put_back == 0i64 {
                                 let rem_after: i64 = rpb_controller_remaining(w.nodes, ci)
                                 if marrow.WorldWrite.port_register(
                                     dim,
@@ -1684,19 +1784,28 @@ priv fn rpb_step_controllers(
                             ) {
                                 let added: i64 = RsWorld.add_controller_energy(mut w, nid, take)
                                 let restore: i64 = resource.sat_add_i64(leftover, take - added)
-                                if restore > 0i64 && pv.resource_hash != 0u64 {
-                                    let _ = marrow.WorldWrite.port_insert(
-                                        dim,
-                                        x,
-                                        y,
-                                        z,
-                                        pv.face,
-                                        marrow.PORT_DOMAIN_ENERGY,
-                                        pv.resource_hash,
-                                        pv.meta_id,
-                                        restore,
-                                        false,
-                                    )
+                                if restore > 0i64 {
+                                    let put_back: i64 = if pv.resource_hash != 0u64 {
+                                        let raw_pb: i64 = marrow.WorldWrite.port_insert(
+                                            dim,
+                                            x,
+                                            y,
+                                            z,
+                                            pv.face,
+                                            marrow.PORT_DOMAIN_ENERGY,
+                                            pv.resource_hash,
+                                            pv.meta_id,
+                                            restore,
+                                            false,
+                                        )
+                                        if raw_pb <= 0i64 { 0i64 } else if raw_pb < restore { raw_pb } else { restore }
+                                    } else {
+                                        0i64
+                                    }
+                                    if put_back < restore {
+                                        let extra: i64 = rpb_retain_controller_energy(mut w, mut sync, nid, restore - put_back)
+                                        added = resource.sat_add_i64(added, extra)
+                                    }
                                 }
                                 stats.energy_received = resource.sat_add_i64(stats.energy_received, added)
                                 rpb_update_registered_cap(mut sync, nid, marrow.PORT_DOMAIN_ENERGY, next_cap)
@@ -3659,12 +3768,19 @@ priv fn rpb_take_back_interface_port(
         rest -= resource.Inventory.insert_at(mut w.nodes.iface_buffer[ifi], slot, key, rest, false)
         slot += 1u64
     }
-    rpb_record_raw_stock(mut sync, key, ep.domain, pv.resource_hash, pv.meta_id, got - rest)
+    let kept: i64 = got - rest
     if rest > 0i64 {
-        let _ = marrow.WorldWrite.port_insert(
+        let raw_pb: i64 = marrow.WorldWrite.port_insert(
             ep.dim, ep.x, ep.y, ep.z, pv.face, ep.domain, pv.resource_hash, pv.meta_id, rest, false,
         )
+        let put_back: i64 = if raw_pb <= 0i64 { 0i64 } else if raw_pb < rest { raw_pb } else { rest }
+        if put_back < rest {
+            let unaccepted: i64 = rest - put_back
+            add_bag(mut w.overflow_items, key.bits, unaccepted)
+            kept = resource.sat_add_i64(kept, unaccepted)
+        }
     }
+    rpb_record_raw_stock(mut sync, key, ep.domain, pv.resource_hash, pv.meta_id, kept)
     true
 }
 
