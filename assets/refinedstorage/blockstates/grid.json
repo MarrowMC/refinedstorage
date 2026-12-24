@@ -1,0 +1,34 @@
+{
+  "variants": {
+    "active=false,facing=north": {
+      "model": "refinedstorage:block/grid/inactive"
+    },
+    "active=false,facing=east": {
+      "model": "refinedstorage:block/grid/inactive",
+      "y": 90
+    },
+    "active=false,facing=south": {
+      "model": "refinedstorage:block/grid/inactive",
+      "y": 180
+    },
+    "active=false,facing=west": {
+      "model": "refinedstorage:block/grid/inactive",
+      "y": 270
+    },
+    "active=true,facing=north": {
+      "model": "refinedstorage:block/grid/light_blue"
+    },
+    "active=true,facing=east": {
+      "model": "refinedstorage:block/grid/light_blue",
+      "y": 90
+    },
+    "active=true,facing=south": {
+      "model": "refinedstorage:block/grid/light_blue",
+      "y": 180
+    },
+    "active=true,facing=west": {
+      "model": "refinedstorage:block/grid/light_blue",
+      "y": 270
+    }
+  }
+}

@@ -1849,6 +1849,9 @@ test "rs_live_hooks_crafter_6mode_acm_clicks_portable_refcount_and_color_masks" 
             last_synced_carried_pid: 0u32
             has_last_synced_carried: false
             last_synced_carried: storage.SlotStack.empty()
+            host_screen_seen_open: false
+            pending_reload_carried: storage.SlotStack.empty()
+            synced_node_active: Vec.new<u8>()
         }
         rhk_save_active_handheld_if_portable(mut live_box)
         assert component.ComponentInternTable.refcount(live_box.state.components, mid) == 1u32
@@ -2059,6 +2062,9 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         last_synced_carried_pid: 0u32
         has_last_synced_carried: false
         last_synced_carried: storage.SlotStack.empty()
+        host_screen_seen_open: false
+        pending_reload_carried: storage.SlotStack.empty()
+        synced_node_active: Vec.new<u8>()
     }
 
     provide { marrow.SimHost(sim) } {
@@ -2247,6 +2253,20 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         reset_rs_live_state()
         assert rs_hooks_world_save(gst)
         assert on_world_load()
+        // Re-open the Pattern Grid after world load so on_net_c2s actually inspects the packet.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.grid_kind = RsGridKind.Pattern
+                let _: Option<u32> = RsLiveState.open_screen_for_player(
+                    mut bv.state, gpid, RsActiveScreen.Grid, gpos, 0i32, 0.5f64, 64.5f64, 0.5f64,
+                )
+                assert RsLiveState.ensure_active_binding(mut bv.state)
+                rhk_sync_active_screen_cfg_with(bv.state, bv.ui_state)
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
         marrow.sim_push_packet(gsim2, ch_ghost, gpid.to_u32(), gpad.view_of())
         assert on_net_c2s() == 0u32
         on_shutdown()
@@ -2705,11 +2725,12 @@ test "interacting opens a screen only for Refined Storage blocks in reach" {
         })
         assert on_hud_2d()
 
-        // Save/reload while CraftingGrid is open keeps RS_CFG_ACTIVE_SCREEN == "2".
+        // Save/reload while CraftingGrid is open clears the screen because a fresh world join has no MarrowScreen.
         assert on_world_save()
         reset_rs_live_state()
         assert on_world_load()
-        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_CRAFTING_GRID}"
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
+        assert rs_live_state_snapshot().active_screen_id == 0u16
 
         // In-reach refinedstorage:pattern_grid opens RS_SCREEN_PATTERN_GRID (3) on WorldWrite.open_screen.
         marrow.sim_set_event_context(sim, rlh_t_v28_ev(22u16, 0i32, 2i32, 64i32, 0i32, 0u32, pid, h_pg, 0u64, 0u32))
@@ -5495,6 +5516,8 @@ test "rs_raw_item_hash_outside_mcnt_persists_across_reload_and_blocks_unresolved
         assert on_world_save()
         reset_rs_live_state()
         assert on_world_load()
+        marrow.sim_set_event_context(sim, rlh_t_v28_ev(22u16, 0i32, 2i32, 64i32, 0i32, 0u32, pid, 0u64, 0u64, 0u32))
+        assert on_block_interact()
 
         // Withdraw into an empty slot -> host receives the full 64-bit hash raw_hash with aux_val=0.
         marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.QuickMove)
@@ -5867,6 +5890,8 @@ test "rs_grid_withdraw_preserves_opaque_colliding_player_slot" {
         assert on_world_save()
         reset_rs_live_state()
         assert on_world_load()
+        marrow.sim_set_event_context(sim, rlh_t_v28_ev(22u16, 0i32, 2i32, 64i32, 0i32, 0u32, pid, 0u64, 0u64, 0u32))
+        assert on_block_interact()
 
         // Occupy player slot 9 (RS2 index 0) with colliding raw_b before withdrawing raw_a.
         assert marrow.WorldWrite.set_player_slot(pid, 9u16, marrow.StackHandle {
