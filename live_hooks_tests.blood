@@ -1851,6 +1851,9 @@ test "rs_live_hooks_crafter_6mode_acm_clicks_portable_refcount_and_color_masks" 
             last_synced_carried: storage.SlotStack.empty()
             host_screen_seen_open: false
             pending_reload_carried: storage.SlotStack.empty()
+            pending_reload_carried_pid: 0u32
+            pending_host_carried: Vec.new<RhkDeferredCarried>()
+            pending_slot_writes: Vec.new<RhkPendingSlotWrite>()
             synced_node_active: Vec.new<u8>()
         }
         rhk_save_active_handheld_if_portable(mut live_box)
@@ -2064,6 +2067,9 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         last_synced_carried: storage.SlotStack.empty()
         host_screen_seen_open: false
         pending_reload_carried: storage.SlotStack.empty()
+        pending_reload_carried_pid: 0u32
+        pending_host_carried: Vec.new<RhkDeferredCarried>()
+        pending_slot_writes: Vec.new<RhkPendingSlotWrite>()
         synced_node_active: Vec.new<u8>()
     }
 
@@ -4476,6 +4482,7 @@ test "breaking a machine drops its data and disks, and nothing in creative mode"
     let base_d1k: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_ITEM_DISK_1K), 0u32).bits
     let base_pat: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_PATTERN), 0u32).bits
     let base_sc: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_SECURITY_CARD), 0u32).bits
+    let base_fb: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_FALLBACK_SECURITY_CARD), 0u32).bits
     let base_sec: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_SECURITY_MANAGER, RS_COLOR_LIGHT_BLUE), 0u32).bits
 
     provide { marrow.SimHost(sim) } {
@@ -4558,13 +4565,15 @@ test "breaking a machine drops its data and disks, and nothing in creative mode"
         let .Some((_, got_pat_meta, _)) = rlh_t_slb_find_drop_meta(sim, base_pat) else { assert false; return }
         assert got_pat_meta == pat_meta
 
-        // 4. Break SecurityManager: drops canonical security card with meta_id + block with fallback meta_id.
+        // 4. Break SecurityManager: drops canonical security card + fallback security card (each with meta_id)
+        // and a plain SecurityManager block (meta_id == 0, no dupe with block_meta_id).
         rlh_t_slb_clear_drops(sim)
         marrow.sim_set_event_context(sim, rlh_t_v28_ev(21u16, 0i32, 4i32, 64i32, 0i32, 0u32, pid, 0u64, 0u64, 0u32))
         assert on_block_break()
         let .Some((_, sc_meta, _)) = rlh_t_slb_find_drop_meta(sim, base_sc) else { assert false; return }
-        let .Some((_, fb_meta, _)) = rlh_t_slb_find_drop_meta(sim, base_sec) else { assert false; return }
-        assert sc_meta != 0u32 && fb_meta != 0u32
+        let .Some((_, fb_meta, fb_cnt)) = rlh_t_slb_find_drop_meta(sim, base_fb) else { assert false; return }
+        let .Some((_, sec_meta, _)) = rlh_t_slb_find_drop_meta(sim, base_sec) else { assert false; return }
+        assert sc_meta != 0u32 && fb_meta != 0u32 && fb_cnt == 1i64 && sec_meta == 0u32
 
         // 5. Break Controller: drops block carrying stored FE meta_id.
         rlh_t_slb_clear_drops(sim)
@@ -4589,7 +4598,7 @@ test "breaking a machine drops its data and disks, and nothing in creative mode"
         assert on_block_place()
         marrow.sim_set_event_context(sim, rlh_t_v28_ev(20u16, 0i32, 11i32, 64i32, 0i32, 0u32, pid, h_sb1k, 0u64, sb_meta))
         assert on_block_place()
-        marrow.sim_set_event_context(sim, rlh_t_v28_ev(20u16, 0i32, 12i32, 64i32, 0i32, 0u32, pid, h_sec, 0u64, fb_meta))
+        marrow.sim_set_event_context(sim, rlh_t_v28_ev(20u16, 0i32, 12i32, 64i32, 0i32, 0u32, pid, h_sec, 0u64, sec_meta))
         assert on_block_place()
         marrow.sim_set_event_context(sim, rlh_t_v28_ev(20u16, 0i32, 13i32, 64i32, 0i32, 0u32, pid, h_drive, 0u64, 0u32))
         assert on_block_place()
@@ -4605,7 +4614,12 @@ test "breaking a machine drops its data and disks, and nothing in creative mode"
                 let .Some(new_cnid) = rs_find_node_at(bv.state.world.nodes, 0i32, 10i32, 64i32, 0i32) else { assert false; return }
                 assert bv.state.world.nodes.ctrl_energy[bv.state.world.nodes.payload_idx[new_cnid.to_u64()].to_u64()] == 750i64
                 let .Some(new_snid) = rs_find_node_at(bv.state.world.nodes, 0i32, 12i32, 64i32, 0i32) else { assert false; return }
-                assert bv.state.phase2.security_managers[bv.state.world.nodes.payload_idx[new_snid.to_u64()].to_u64()].default_mask == PERM_EXTRACT
+                let new_spi: u64 = bv.state.world.nodes.payload_idx[new_snid.to_u64()].to_u64()
+                assert bv.state.phase2.security_managers[new_spi].default_mask == PERM_NONE
+                let .Some(fb_card) = rs_lookup_fallback_security_card(bv.state.components, fb_meta) else { assert false; return }
+                assert fb_card.perm_mask == PERM_EXTRACT
+                assert rs_set_security_fallback_card(mut bv.state, new_spi, .Some(fb_card))
+                assert bv.state.phase2.security_managers[new_spi].default_mask == PERM_EXTRACT
                 let .Some(new_dnid) = rs_find_node_at(bv.state.world.nodes, 0i32, 13i32, 64i32, 0i32) else { assert false; return }
                 bv.state.selected_drive_node = .Some(new_dnid)
                 resource.Inventory.set(mut bv.state.player_inv, 0u64, resource.stack_new(resource.key_from_bits(d64_bits), 1i64))

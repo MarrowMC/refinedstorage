@@ -1,0 +1,1615 @@
+namespace refinedstorage
+
+// Focused regression tests for conservation, block-break drops, PlayerLeave cleanup,
+// live gui_sdk slot actions, PortBus rollback retention, and player_item_details max_stack.
+
+priv const CFX_PID: u32 = 1u32
+priv const CFX_HOOK_PLAYER_LEAVE: u16 = 12u16
+priv const CFX_HOOK_BLOCK_PLACE: u16 = 20u16
+priv const CFX_HOOK_BLOCK_BREAK: u16 = 21u16
+priv const CFX_HOOK_BLOCK_INTERACT: u16 = 22u16
+
+@derive(Copy, Eq)
+priv struct CfxFault {
+    pub deny_drops: bool
+    pub deny_carried: bool
+    pub deny_slot_mask: u64
+    pub slot_write_budget: i32
+    pub cap_port_insert: bool
+    pub port_insert_cap: i64
+    pub extra_port_extract: i64
+    pub close_calls: u32
+    pub last_close_pid: u32
+}
+
+priv fn cfx_fault_none() -> CfxFault {
+    CfxFault {
+        deny_drops: false
+        deny_carried: false
+        deny_slot_mask: 0u64
+        slot_write_budget: -1i32
+        cap_port_insert: false
+        port_insert_cap: 0i64
+        extra_port_extract: 0i64
+        close_calls: 0u32
+        last_close_pid: 0u32
+    }
+}
+
+priv layer CfxFaultWorldWrite(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    fault: std.sync.Shared<std.sync.Mutex<CfxFault>>,
+): marrow.WorldWrite {
+    fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
+    }
+    fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
+    }
+    fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
+    }
+    fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
+    }
+    fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
+    }
+    fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
+        let deny: bool = std.sync.Shared.with_mutex<CfxFault, bool>(fault, |mut f: CfxFault| -> bool {
+            if slot < 64u16 && (f.deny_slot_mask & (1u64 << slot.to_u64())) != 0u64 {
+                return true
+            }
+            if f.slot_write_budget == 0i32 {
+                return true
+            }
+            if f.slot_write_budget > 0i32 {
+                f.slot_write_budget -= 1i32
+            }
+            false
+        })
+        if deny {
+            return false
+        }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_player_slot(player_id, slot, stack) }
+    }
+    fn set_carried(player_id: u32, stack: marrow.StackHandle) -> bool {
+        let deny: bool = std.sync.Shared.with_mutex<CfxFault, bool>(fault, |mut f: CfxFault| -> bool {
+            f.deny_carried
+        })
+        if deny {
+            return false
+        }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_carried(player_id, stack) }
+    }
+    fn drop_item(dim: i32, pos: marrow.Vec3d, stack: resource.ResourceStack) -> ai.EntityId {
+        let deny: bool = std.sync.Shared.with_mutex<CfxFault, bool>(fault, |mut f: CfxFault| -> bool {
+            f.deny_drops
+        })
+        if deny {
+            return ai.ENTITY_NULL
+        }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
+    }
+    fn storage_transfer(
+        dim: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        key: resource.ResourceKey,
+        signed_delta: i64,
+        simulate: bool,
+    ) -> marrow.TransferResult {
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, simulate)
+        }
+    }
+    fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
+    }
+    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
+    }
+    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, access: u8, capacity: i64) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
+    }
+    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
+    }
+    fn port_insert(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64, simulate: bool) -> i64 {
+        let (capped, cap): (bool, i64) = std.sync.Shared.with_mutex<CfxFault, (bool, i64)>(fault, |mut f: CfxFault| -> (bool, i64) {
+            (f.cap_port_insert, f.port_insert_cap)
+        })
+        let eff: i64 = if capped && amount > cap { cap } else { amount }
+        if eff <= 0i64 {
+            return 0i64
+        }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, eff, simulate) }
+    }
+    fn port_extract(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, max_amount: i64, simulate: bool) -> i64 {
+        let extra: i64 = std.sync.Shared.with_mutex<CfxFault, i64>(fault, |mut f: CfxFault| -> i64 {
+            f.extra_port_extract
+        })
+        let req: i64 = if !simulate && extra > 0i64 { resource.sat_add_i64(max_amount, extra) } else { max_amount }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, req, simulate) }
+    }
+    fn port_transfer(src_dim: i32, sx: i32, sy: i32, sz: i32, sface: u8, dst_dim: i32, dx: i32, dy: i32, dz: i32, dface: u8, domain: u64, resource_hash: u64, meta_id: u32, max_amount: i64) -> i64 {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
+    }
+    fn player_effect(player_entity_id: u64, effect_hash: u64, duration_ticks: i32, amplifier: u8, ambient: bool, show_particles: bool) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
+    }
+    fn port_sync_state(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
+    }
+    fn close_screen(player_id: u32) -> bool {
+        std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| {
+            f.close_calls += 1u32
+            f.last_close_pid = player_id
+        })
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(player_id) }
+    }
+    fn set_damage_out(amount: f32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_damage_out(amount) }
+    }
+    fn chunk_force(dim: i32, cx: i32, cz: i32, force: bool) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.chunk_force(dim, cx, cz, force) }
+    }
+    fn component_intern(meta_id: u32, payload: [u8]) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
+    }
+    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_add_xp(player_id, delta_points) }
+    }
+    fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_teleport(player_id, dim, pos, yaw, pitch) }
+    }
+    fn player_set_move(player_id: u32, flags: u32, fly_speed: f32, walk_mult: f32, step_h: f32, vx: f32, vy: f32, vz: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_set_move(player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz) }
+    }
+    fn entity_despawn(id: ai.EntityId) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_despawn(id) }
+    }
+    fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.redstone_set(dim, x, y, z, power) }
+    }
+    fn entity_mount(rider: ai.EntityId, vehicle: ai.EntityId, seat: u32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_mount(rider, vehicle, seat) }
+    }
+    fn entity_dismount(rider: ai.EntityId) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_dismount(rider) }
+    }
+    fn entity_set_pose(entity: ai.EntityId, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_pose(entity, x, y, z, yaw, pitch) }
+    }
+    fn act(player_id: u32, a: marrow.Act) -> marrow.ActReply {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.act(player_id, a) }
+    }
+    fn entity_set_velocity(entity: ai.EntityId, vx: f32, vy: f32, vz: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_velocity(entity, vx, vy, vz) }
+    }
+}
+
+priv fn cfx_ev(hook_id: u16, x: i32, y: i32, z: i32, flags: u32, pid: u32, block_hash: u64, meta_id: u32) -> marrow.EventContext {
+    marrow.EventContext {
+        hook_id: hook_id
+        face: world_pool.FACE_UP
+        hand: 0u8
+        flags: flags
+        dim: 0i32
+        x: x
+        y: y
+        z: z
+        cx: 0i32
+        cz: 0i32
+        player_id: pid
+        block_state_id: 0u32
+        meta_id: meta_id
+        damage: 0.0f32
+        block_hash: block_hash
+        item_hash: 0u64
+    }
+}
+
+priv fn cfx_sum_drops(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, base_bits: u64, want_meta: Option<u32>) -> i64 {
+    std.sync.Shared.with_mutex<marrow.SimState, i64>(sim, |mut s: marrow.SimState| -> i64 {
+        let total: i64 = 0i64
+        let i: u64 = 0u64
+        while i < s.dropped_items.len() {
+            let st: resource.ResourceStack = s.dropped_items[i].stack
+            if resource.key_base(st.key).bits == base_bits {
+                let ok: bool = match want_meta {
+                    .Some(m) => resource.key_meta_hash(st.key) == m,
+                    .None => true,
+                }
+                if ok {
+                    total += st.amount
+                }
+            }
+            i += 1u64
+        }
+        total
+    })
+}
+
+priv fn cfx_clear_drops(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
+        s.dropped_items.clear()
+    })
+}
+
+priv fn cfx_player_cursor(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, pid: u32) -> marrow.StackHandle {
+    std.sync.Shared.with_mutex<marrow.SimState, marrow.StackHandle>(sim, |mut s: marrow.SimState| -> marrow.StackHandle {
+        let i: u64 = 0u64
+        while i < s.players.len() {
+            if s.players[i].id == pid {
+                return s.players[i].cursor
+            }
+            i += 1u64
+        }
+        marrow.stack_handle_empty()
+    })
+}
+
+priv fn cfx_player_item_total(pid: u32, key: resource.ResourceKey) -> i64 needs { marrow.WorldRead } {
+    let total: i64 = 0i64
+    let s: u16 = 0u16
+    while s < 36u16 {
+        let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, s)
+        if !marrow.stack_handle_is_empty(sh) && sh.key.bits == key.bits {
+            total += sh.amount
+        }
+        s += 1u16
+    }
+    total
+}
+
+priv fn cfx_take_cancelled(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+        let was: bool = s.event_cancelled
+        s.event_cancelled = false
+        was
+    })
+}
+
+priv fn cfx_overflow_of(w: RsWorld, key_bits: u64) -> i64 {
+    let total: i64 = 0i64
+    let i: u64 = 0u64
+    while i < w.overflow_items.len() {
+        if w.overflow_items[i].0 == key_bits {
+            total += w.overflow_items[i].1
+        }
+        i += 1u64
+    }
+    total
+}
+
+priv fn cfx_details(max_stack: u32) -> marrow.SimItemDetails {
+    marrow.sim_item_details_new(max_stack, 0u32, 0u32, 0u64, 0u32, "", "", [], [], "", "", [])
+}
+
+test "cfx_block_break_open_screen_flushes_refunds_and_closes" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let fault: std.sync.Shared<std.sync.Mutex<CfxFault>> = std.sync.Shared.new_mutex<CfxFault>(cfx_fault_none())
+    defer std.sync.Shared.release_mutex(move fault)
+    let _peid: ai.EntityId = marrow.sim_add_player(sim, CFX_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.5f64, z: 1.5f64 })
+
+    let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
+    let h_cg: u64 = rs_canonical_block_item_key(RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+    let h_sb: u64 = rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8).id_hash
+
+    provide { marrow.SimHost(sim) } {
+        provide { CfxFaultWorldWrite(sim, fault) } {
+            let seed: RsLiveState = RsLiveState.new()
+            assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+            assert rs_handle_block_place(mut seed, 0i32, 2i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+            assert rs_handle_block_place(mut seed, 0i32, 3i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+            assert rs_hooks_world_save(seed)
+            on_init()
+            assert on_world_load()
+
+            // 1. Open CraftingGrid at (1,64,0), stage pending_srv_inv_sync + carried 5 iron, then break it.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 1i32, 64i32, 0i32, 0u32, CFX_PID, h_cg, 0u32))
+            assert on_block_interact()
+            let iron_sh5: marrow.StackHandle = marrow.StackHandle { key: iron, amount: 5i64, aux_val: 0u64 }
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 9u16, iron_sh5)
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let pulled_inv: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pulled_raw: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pulled_inv, mut pulled_raw)
+                    // Simulate HUD picking up the 5 iron from slot 0 (MC slot 9) onto carried.
+                    resource.Inventory.set(mut bv.state.player_inv, 0u64, resource.stack_empty())
+                    rhk_set_active_carried(mut bv.state, storage.SlotStack.new(iron.bits, 5i32, 64i32, 0u32))
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID
+                        pulled_inv: pulled_inv
+                        pulled_raw: pulled_raw
+                        before_storage: rhk_empty_storage_snap()
+                        before_carried: storage.SlotStack.empty()
+                        has_before_drive: false
+                        before_drive: [Option<u32>.None; 8]
+                        delta_len_before: 0u64
+                        dropped_before: 0u64
+                    })
+                    bv.host_screen_seen_open = true
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 1i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+            assert on_block_break()
+            // 5 iron is refunded once (not voided, not duped to 10), host cursor is empty, screen closed.
+            assert cfx_player_item_total(CFX_PID, iron) == 5i64
+            assert marrow.stack_handle_is_empty(cfx_player_cursor(sim, CFX_PID))
+            assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "0") == "0"
+            let closes1: u32 = std.sync.Shared.with_mutex<CfxFault, u32>(fault, |mut f: CfxFault| -> u32 { f.close_calls })
+            assert closes1 == 1u32
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert !bv.host_screen_seen_open
+                    assert bv.pending_srv_inv_sync.is_none()
+                    assert bv.state.active_screen == RsActiveScreen.None
+                    assert storage.SlotStack.is_empty(bv.pending_reload_carried)
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+
+            // 2. When set_carried is denied while host_had_carried is true:
+            //    cancellable break is vetoed; committed break defers carried without duping until retry succeeds.
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 9u16, marrow.stack_handle_empty())
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 2i32, 64i32, 0i32, 0u32, CFX_PID, h_cg, 0u32))
+            assert on_block_interact()
+            let car7: storage.SlotStack = storage.SlotStack.new(iron.bits, 7i32, 64i32, 0u32)
+            assert marrow.WorldWrite.set_carried(CFX_PID, marrow.StackHandle { key: iron, amount: 7i64, aux_val: 0u64 })
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    rhk_set_active_carried(mut bv.state, car7)
+                    bv.has_last_synced_carried = true
+                    bv.last_synced_carried_pid = CFX_PID
+                    bv.last_synced_carried = car7
+                    bv.host_screen_seen_open = true
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_carried = true })
+            let _ = cfx_take_cancelled(sim)
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 2i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+            assert !on_block_break()
+            assert cfx_take_cancelled(sim)
+            assert cfx_player_item_total(CFX_PID, iron) == 0i64
+            assert cfx_player_cursor(sim, CFX_PID).amount == 7i64
+
+            // Committed break proceeds and defers carried into pending_host_carried.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 2i32, 64i32, 0i32, RHK_EV_FLAG_COMMITTED, CFX_PID, 0u64, 0u32))
+            assert on_block_break()
+            assert cfx_player_item_total(CFX_PID, iron) == 0i64
+            // While set_carried stays denied, on_server_tick must not duplicate the 7 iron.
+            let _ = on_server_tick()
+            assert cfx_player_item_total(CFX_PID, iron) == 0i64
+            assert cfx_player_cursor(sim, CFX_PID).amount == 7i64
+            // Once set_carried works again, on_server_tick clears cursor and refunds exactly 7 iron.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_carried = false })
+            let _ = on_server_tick()
+            assert cfx_player_item_total(CFX_PID, iron) == 7i64
+            assert marrow.stack_handle_is_empty(cfx_player_cursor(sim, CFX_PID))
+
+            // 3. Breaking a StorageBlock while its overlay is open closes the host screen.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 3i32, 64i32, 0i32, 0u32, CFX_PID, h_sb, 0u32))
+            assert on_block_interact()
+            let closes_before_sb: u32 = std.sync.Shared.with_mutex<CfxFault, u32>(fault, |mut f: CfxFault| -> u32 { f.close_calls })
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 3i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+            assert on_block_break()
+            let closes_after_sb: u32 = std.sync.Shared.with_mutex<CfxFault, u32>(fault, |mut f: CfxFault| -> u32 { f.close_calls })
+            assert closes_after_sb == closes_before_sb + 1u32
+            assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "0") == "0"
+
+            on_shutdown()
+        }
+    }
+}
+
+test "cfx_break_crafting_grid_pattern_grid_and_security_fallback_drops" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let _peid: ai.EntityId = marrow.sim_add_player(sim, CFX_PID, 0i32, marrow.Vec3d { x: 2.5f64, y: 64.5f64, z: 2.5f64 })
+
+    let iron_base: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
+    let gold_base: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
+    let out_base: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 777u32, 0u32)
+    let pat_ck: content.CanonicalKey = rs_canonical_item_key(RS_PATTERN)
+    let pat_base: u64 = rs_canonical_to_resource_key(pat_ck, 0u32).bits
+    let fb_base: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_FALLBACK_SECURITY_CARD), 0u32).bits
+    let sec_ck: content.CanonicalKey = rs_canonical_block_item_key(RS_SECURITY_MANAGER, RS_COLOR_LIGHT_BLUE)
+    let sec_base: u64 = rs_canonical_to_resource_key(sec_ck, 0u32).bits
+    let h_cg: u64 = rs_canonical_block_item_key(RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+    let h_pg: u64 = rs_canonical_block_item_key(RS_PATTERN_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+
+    provide { marrow.SimHost(sim) } {
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+        assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+        assert rs_handle_block_place(mut seed, 0i32, 2i32, 64i32, 0i32, RS_PATTERN_GRID, RS_COLOR_LIGHT_BLUE)
+        assert rs_handle_block_place(mut seed, 0i32, 3i32, 64i32, 0i32, RS_SECURITY_MANAGER, RS_COLOR_LIGHT_BLUE)
+        let .Some(snid) = rs_find_node_at(seed.world.nodes, 0i32, 3i32, 64i32, 0i32) else { assert false; return }
+        let spi: u64 = seed.world.nodes.payload_idx[snid.to_u64()].to_u64()
+        SecurityManager.set_default_mask(mut seed.phase2.security_managers[spi], PERM_INSERT | PERM_EXTRACT)
+        assert rs_hooks_world_save(seed)
+        on_init()
+        assert on_world_load()
+
+        // 1. CraftingGrid at (0,64,0): populate matrix (with meta_id) + computed output 45, close, then break.
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 0i32, 64i32, 0i32, 0u32, CFX_PID, h_cg, 0u32))
+        assert on_block_interact()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let b_opt: Option<RsScreenBinding> = std.mem.replace(mut bv.state.active_core_binding, Option<RsScreenBinding>.None)
+                if b_opt is .Some(b) {
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, 36u16, storage.SlotStack.new(iron_base.bits, 3i32, 64i32, 42u32))
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, 45u16, storage.SlotStack.new(out_base.bits, 1i32, 64i32, 0u32))
+                    bv.state.active_core_binding = .Some(move b)
+                }
+                let _: u32 = RsLiveState.close_screen(mut bv.state)
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 2. CraftingGrid at (1,64,0): keep open with 2 gold@99 + computed output 45, break while open.
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 1i32, 64i32, 0i32, 0u32, CFX_PID, h_cg, 0u32))
+        assert on_block_interact()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let b_opt: Option<RsScreenBinding> = std.mem.replace(mut bv.state.active_core_binding, Option<RsScreenBinding>.None)
+                if b_opt is .Some(b) {
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, 40u16, storage.SlotStack.new(gold_base.bits, 2i32, 64i32, 99u32))
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, 45u16, storage.SlotStack.new(out_base.bits, 4i32, 64i32, 0u32))
+                    bv.state.active_core_binding = .Some(move b)
+                }
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        cfx_clear_drops(sim)
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 1i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+        assert on_block_break()
+        assert cfx_sum_drops(sim, gold_base.bits, .Some(99u32)) == 2i64
+        assert cfx_sum_drops(sim, iron_base.bits, .None) == 0i64
+        assert cfx_sum_drops(sim, out_base.bits, .None) == 0i64
+
+        // Now break the closed CraftingGrid at (0,64,0): drops its 3 iron@42, never output 45.
+        cfx_clear_drops(sim)
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 0i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+        assert on_block_break()
+        assert cfx_sum_drops(sim, iron_base.bits, .Some(42u32)) == 3i64
+        assert cfx_sum_drops(sim, out_base.bits, .None) == 0i64
+
+        // 3. PatternGrid at (2,64,0): ghost slots 36 and 45 must NOT drop; real slots 54 and 55 MUST drop.
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 2i32, 64i32, 0i32, 0u32, CFX_PID, h_pg, 0u32))
+        assert on_block_interact()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let b_opt: Option<RsScreenBinding> = std.mem.replace(mut bv.state.active_core_binding, Option<RsScreenBinding>.None)
+                if b_opt is .Some(b) {
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, 36u16, storage.SlotStack.new(iron_base.bits, 9i32, 64i32, 0u32))
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, 45u16, storage.SlotStack.new(out_base.bits, 1i32, 64i32, 0u32))
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, RS_PG_SLOT_BLANK, storage.SlotStack.new(pat_ck.id_hash, 4i32, 64i32, 0u32))
+                    let _: bool = storage.ContainerSession.set_slot(mut b.session, RS_PG_SLOT_ENCODED, storage.SlotStack.new(pat_ck.id_hash, 1i32, 1i32, 77u32))
+                    bv.state.active_core_binding = .Some(move b)
+                }
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        cfx_clear_drops(sim)
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 2i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+        assert on_block_break()
+        assert cfx_sum_drops(sim, pat_base, .Some(0u32)) == 4i64
+        assert cfx_sum_drops(sim, pat_base, .Some(77u32)) == 1i64
+        assert cfx_sum_drops(sim, iron_base.bits, .None) == 0i64
+        assert cfx_sum_drops(sim, out_base.bits, .None) == 0i64
+
+        // 4. SecurityManager at (3,64,0): drops fallback card once with meta_id, plain block with meta_id 0.
+        cfx_clear_drops(sim)
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 3i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+        assert on_block_break()
+        assert cfx_sum_drops(sim, fb_base, .None) == 1i64
+        assert cfx_sum_drops(sim, fb_base, .Some(0u32)) == 0i64
+        assert cfx_sum_drops(sim, sec_base, .Some(0u32)) == 1i64
+        // Re-place the dropped plain SecurityManager and break again: zero fallback card dupe.
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_PLACE, 3i32, 64i32, 0i32, 0u32, CFX_PID, sec_ck.id_hash, 0u32))
+        assert on_block_place()
+        cfx_clear_drops(sim)
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 3i32, 64i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+        assert on_block_break()
+        assert cfx_sum_drops(sim, fb_base, .None) == 0i64
+        assert cfx_sum_drops(sim, sec_base, .Some(0u32)) == 1i64
+
+        on_shutdown()
+    }
+}
+
+test "cfx_player_leave_flushes_saves_portable_refunds_and_closes" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let fault: std.sync.Shared<std.sync.Mutex<CfxFault>> = std.sync.Shared.new_mutex<CfxFault>(cfx_fault_none())
+    defer std.sync.Shared.release_mutex(move fault)
+    let _p1: ai.EntityId = marrow.sim_add_player(sim, CFX_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 })
+    let _p2: ai.EntityId = marrow.sim_add_player(sim, 2u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 1.5f64 })
+
+    let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
+    let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
+    let pg_hash: u64 = rs_canonical_block_item_key(RS_PORTABLE_GRID, 0u8).id_hash
+
+    provide { marrow.SimHost(sim) } {
+        provide { CfxFaultWorldWrite(sim, fault) } {
+            let seed: RsLiveState = RsLiveState.new()
+            assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_GRID, RS_COLOR_LIGHT_BLUE)
+            assert rs_hooks_world_save(seed)
+            on_init()
+            assert on_world_load()
+
+            // Place a PortableGrid in hotbar slot 0 and 4 iron in MC slot 9 (RS2 slot 0).
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 0u16, marrow.StackHandle {
+                key: resource.key_from_bits(pg_hash)
+                amount: 1i64
+                aux_val: 0u64
+            })
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 9u16, marrow.StackHandle {
+                key: iron
+                amount: 4i64
+                aux_val: 0u64
+            })
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let _ = RsLiveState.open_screen(mut bv.state, RsActiveScreen.PortableGrid)
+                    let _: u32 = rlh_open_screen_at(
+                        mut bv.state,
+                        2u64,
+                        RsActiveScreen.Grid,
+                        .Some(world_pool.DimPos { dim: 0i32, x: 0i32, y: 64i32, z: 0i32 }),
+                        false,
+                    )
+                    let pulled_inv: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pulled_raw: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pulled_inv, mut pulled_raw)
+                    // Simulate HUD picking up 4 iron onto carried before disconnect.
+                    resource.Inventory.set(mut bv.state.player_inv, 0u64, resource.stack_empty())
+                    rhk_set_active_carried(mut bv.state, storage.SlotStack.new(iron.bits, 4i32, 64i32, 0u32))
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID
+                        pulled_inv: pulled_inv
+                        pulled_raw: pulled_raw
+                        before_storage: rhk_empty_storage_snap()
+                        before_carried: storage.SlotStack.empty()
+                        has_before_drive: false
+                        before_drive: [Option<u32>.None; 8]
+                        delta_len_before: 0u64
+                        dropped_before: 0u64
+                    })
+                    bv.pending_reload_carried = storage.SlotStack.new(gold.bits, 6i32, 64i32, 0u32)
+                    bv.state.portable_grid_state.energy = 1234i64
+                    bv.active_handheld_is_portable = true
+                    bv.active_handheld_pid = CFX_PID
+                    bv.active_handheld_hand = 0u8
+                    bv.active_handheld_item_hash = pg_hash
+                    bv.active_handheld_meta_id = 0u32
+                    bv.active_handheld_slot = 0u16
+                    bv.host_screen_seen_open = true
+                    rhk_sync_active_screen_cfg_with(bv.state, bv.ui_state)
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+
+            // Remote player 2 leaving closes only player 2's session.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_PLAYER_LEAVE, 0i32, 0i32, 0i32, 0u32, 2u32, 0u64, 0u32))
+            on_player_leave()
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert net.ScreenSessionTable.get(bv.state.sessions, 2u64).is_none()
+                    assert bv.state.active_screen == RsActiveScreen.PortableGrid
+                    assert bv.active_handheld_is_portable
+                    assert !storage.SlotStack.is_empty(rhk_get_active_carried(bv.state))
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            let (c2, pid2): (u32, u32) = std.sync.Shared.with_mutex<CfxFault, (u32, u32)>(fault, |mut f: CfxFault| -> (u32, u32) {
+                (f.close_calls, f.last_close_pid)
+            })
+            assert c2 == 1u32 && pid2 == 2u32
+
+            // Local player 1 leaving flushes, refunds carried + pending_reload_carried, saves PortableGrid, closes.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_PLAYER_LEAVE, 0i32, 0i32, 0i32, 0u32, CFX_PID, 0u64, 0u32))
+            on_player_leave()
+            assert cfx_player_item_total(CFX_PID, iron) == 4i64
+            assert cfx_player_item_total(CFX_PID, gold) == 6i64
+            assert marrow.stack_handle_is_empty(cfx_player_cursor(sim, CFX_PID))
+            assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "0") == "0"
+            let pg_sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(CFX_PID, 0u16)
+            let pg_meta: u32 = (pg_sh.aux_val & 0xFFFF_FFFFu64).to_u32()
+            assert pg_meta != 0u32
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert bv.state.active_screen == RsActiveScreen.None
+                    assert !bv.host_screen_seen_open
+                    assert !bv.active_handheld_is_portable
+                    assert bv.pending_srv_inv_sync.is_none()
+                    assert storage.SlotStack.is_empty(bv.pending_reload_carried)
+                    let .Some(pg_comp) = rs_lookup_portable_grid(bv.state.components, pg_meta) else { assert false; return }
+                    assert pg_comp.energy == 1234i64
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            let (c1, pid1): (u32, u32) = std.sync.Shared.with_mutex<CfxFault, (u32, u32)>(fault, |mut f: CfxFault| -> (u32, u32) {
+                (f.close_calls, f.last_close_pid)
+            })
+            assert c1 == 2u32 && pid1 == marrow.LOCAL_PLAYER_ID
+
+            on_shutdown()
+        }
+    }
+}
+
+test "cfx_gui_sdk_slot_actions_pickup_all_hotbar_swap_and_drop_retry" {
+    // 1. Guarded PickupAllMatching across gui.blood, device_screens.blood, and gui_sdk.blood.
+    assert rs_marrow_slot_action_to_storage_for(.PickupAllMatching, false, false) == .Some((storage.SlotAction.PickupAll, 0i32))
+    assert rs_marrow_slot_action_to_storage_for(.PickupAllMatching, true, false) == .Some((storage.SlotAction.PickupLeft, 0i32))
+    assert rs_marrow_slot_action_to_storage_for(.PickupAllMatching, false, true) == .Some((storage.SlotAction.PickupLeft, 0i32))
+    assert rs_map_ui_slot_action_for(.PickupAllMatching, false, false) == .Some((storage.SlotAction.PickupAll, 0i32))
+    assert rs_map_ui_slot_action_for(.PickupAllMatching, true, false) == .Some((storage.SlotAction.PickupLeft, 0i32))
+    assert rs_map_ui_slot_action_for(.PickupAllMatching, false, true) == .Some((storage.SlotAction.PickupLeft, 0i32))
+
+    let pam_code: u8 = rgs_encode_slot_action(.PickupAllMatching)
+    assert rgs_decode_storage_slot_action_for(pam_code, false, false) == .Some((storage.SlotAction.PickupAll, 0i32))
+    assert rgs_decode_storage_slot_action_for(pam_code, true, false) == .Some((storage.SlotAction.PickupLeft, 0i32))
+    assert rgs_decode_storage_slot_action_for(pam_code, false, true) == .Some((storage.SlotAction.PickupLeft, 0i32))
+    let hb2_code: u8 = rgs_encode_slot_action(.HotbarSwap { bar_slot: 2u8 })
+    assert rgs_decode_storage_slot_action(hb2_code) == .Some((storage.SlotAction.SwapHotbar, 2i32))
+    let q_code: u8 = rgs_encode_slot_action(.Drop { full_stack: false })
+    let cq_code: u8 = rgs_encode_slot_action(.Drop { full_stack: true })
+    assert rgs_decode_storage_slot_action(q_code) == .Some((storage.SlotAction.ThrowOne, 0i32))
+    assert rgs_decode_storage_slot_action(cq_code) == .Some((storage.SlotAction.ThrowAll, 0i32))
+    assert rgs_decode_storage_slot_action(rgs_encode_slot_action(.Clone)).is_none()
+
+    // 2. Live CraftingGrid: PickupAllMatching downgrade + gather, HotbarSwap, and Drop with ENTITY_NULL retry.
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let fault: std.sync.Shared<std.sync.Mutex<CfxFault>> = std.sync.Shared.new_mutex<CfxFault>(cfx_fault_none())
+    defer std.sync.Shared.release_mutex(move fault)
+    let _p1: ai.EntityId = marrow.sim_add_player(sim, CFX_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 })
+
+    let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
+    let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
+    let h_cg: u64 = rs_canonical_block_item_key(RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+
+    provide { marrow.SimHost(sim) } {
+        provide { CfxFaultWorldWrite(sim, fault) } {
+            let seed: RsLiveState = RsLiveState.new()
+            assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+            assert rs_hooks_world_save(seed)
+            on_init()
+            assert on_world_load()
+
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 0i32, 64i32, 0i32, 0u32, CFX_PID, h_cg, 0u32))
+            assert on_block_interact()
+            // Hotbar slot 2 (MC slot 2, RS2 index 29) holds 3 gold; main slot 0 (MC slot 9) holds 4 iron.
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 2u16, marrow.StackHandle { key: gold, amount: 3i64, aux_val: 0u64 })
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 9u16, marrow.StackHandle { key: iron, amount: 4i64, aux_val: 0u64 })
+
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let pulled_inv: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pulled_raw: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pulled_inv, mut pulled_raw)
+                    rs_sync_active_session_from_player_inv(mut bv.state)
+                    let b_opt: Option<RsScreenBinding> = std.mem.replace(mut bv.state.active_core_binding, Option<RsScreenBinding>.None)
+                    if b_opt is .Some(b) {
+                        let _: bool = storage.ContainerSession.set_slot(mut b.session, 36u16, storage.SlotStack.new(iron.bits, 5i32, 64i32, 0u32))
+                        let _: bool = storage.ContainerSession.set_slot(mut b.session, 38u16, storage.SlotStack.new(iron.bits, 2i32, 64i32, 0u32))
+                        let _: bool = storage.ContainerSession.set_slot(mut b.session, 39u16, storage.SlotStack.new(gold.bits, 5i32, 64i32, 55u32))
+                        bv.state.active_core_binding = .Some(move b)
+                    }
+                    // (a) PickupAllMatching with empty cursor on occupied slot 36 -> downgrades to PickupLeft (5 iron).
+                    let a_pick: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 36i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.ContainerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: pam_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_pick)
+                    assert rhk_get_active_carried(bv.state).count == 5i32
+                    // (b) PickupAllMatching with 5 iron on cursor on empty slot 36 -> gathers 2 (slot 38) + 4 (inv 0) = 11.
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_pick)
+                    assert rhk_get_active_carried(bv.state).count == 11i32
+                    assert resource.stack_is_empty(resource.Inventory.get(bv.state.player_inv, 0u64))
+                    // (c) HotbarSwap bar_slot 2 on slot 39 (5 gold@55 <-> 3 gold@0).
+                    let a_swap: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 39i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.ContainerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: hb2_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_swap)
+                    let hb_after: resource.ResourceStack = resource.Inventory.get(bv.state.player_inv, 29u64)
+                    assert hb_after.amount == 5i64 && resource.key_meta_hash(hb_after.key) == 55u32
+                    // Swap back so slot 39 holds 5 gold@55, place the 11 carried iron into empty slot 36
+                    // (vanilla/storage Throw requires an empty cursor), then Q (1) and Ctrl+Q (4).
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_swap)
+                    let a_place: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 36i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.ContainerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: 1u8, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_place)
+                    assert storage.SlotStack.is_empty(rhk_get_active_carried(bv.state))
+                    let a_q: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 39i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.ContainerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: q_code, pad: 0u8,
+                    }
+                    let a_cq: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 39i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.ContainerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: cq_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_q)
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_cq)
+                    assert bv.ui_state.pending_dropped_items.len() == 2u64
+                    // Clone is a clean no-op.
+                    let a_clone: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 29i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: rgs_encode_slot_action(.Clone), pad: 0u8,
+                    }
+                    assert !rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_clone)
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID
+                        pulled_inv: pulled_inv
+                        pulled_raw: pulled_raw
+                        before_storage: rhk_empty_storage_snap()
+                        before_carried: storage.SlotStack.empty()
+                        has_before_drive: false
+                        before_drive: [Option<u32>.None; 8]
+                        delta_len_before: 0u64
+                        dropped_before: 0u64
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+
+            // (d) First server tick fails drop_item (ENTITY_NULL) -> queued in rlh_pending_drops.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_drops = true })
+            cfx_clear_drops(sim)
+            let _ = on_server_tick()
+            assert cfx_sum_drops(sim, gold.bits, .None) == 0i64
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(CFX_PID, 9u16))
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert bv.state.rlh_pending_drops.len() == 2u64
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            // Next tick succeeds -> all 5 gold@55 emitted with meta_id preserved.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_drops = false })
+            let _ = on_server_tick()
+            assert cfx_sum_drops(sim, gold.bits, .Some(55u32)) == 5i64
+
+            // (e) Player-slot Drop whose set_player_slot is rejected must NOT spawn a duplicate drop.
+            cfx_clear_drops(sim)
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let pulled_inv: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pulled_raw: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pulled_inv, mut pulled_raw)
+                    let a_pq: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 29i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: q_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_pq)
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID
+                        pulled_inv: pulled_inv
+                        pulled_raw: pulled_raw
+                        before_storage: rhk_empty_storage_snap()
+                        before_carried: rhk_get_active_carried(bv.state)
+                        has_before_drive: false
+                        before_drive: [Option<u32>.None; 8]
+                        delta_len_before: 0u64
+                        dropped_before: 0u64
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 1u64 << 2u64 })
+            let _ = on_server_tick()
+            assert cfx_sum_drops(sim, gold.bits, .None) == 0i64
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 2u16).amount == 3i64
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 0u64 })
+
+            on_shutdown()
+        }
+    }
+}
+
+test "cfx_portbus_rollback_retains_unaccepted_interface_and_energy" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let fault: std.sync.Shared<std.sync.Mutex<CfxFault>> = std.sync.Shared.new_mutex<CfxFault>(cfx_fault_none())
+    defer std.sync.Shared.release_mutex(move fault)
+
+    let slot_rs: u16 = 1u16
+    let fe_hash: u64 = 0xFE00_0001u64
+    let raw_item: u64 = 0xD2E6_3AF1_F35C_62B1u64
+    let .Some(item_key) = rpb_key_from_port_domain(raw_item, 0u32, marrow.PORT_DOMAIN_ITEM) else { assert false; return }
+    let fluid_key: resource.ResourceKey = resource.key_new(resource.ResourceKind.Fluid, 9u32, 0u32)
+
+    let w: RsWorld = RsWorld.new()
+    let ctrl: u32 = RsNodePool.add_controller(mut w.nodes, 0i32, 0i32, 64i32, 0i32, RS_COLOR_LIGHT_BLUE, 1000i64, 800i64)
+    let ci: u64 = w.nodes.payload_idx[ctrl.to_u64()].to_u64()
+    w.nodes.ctrl_energy[ci] = 800i64
+    let iface: u32 = RsNodePool.add_interface(mut w.nodes, 0i32, 1i32, 64i32, 0i32)
+    let ifi: u64 = w.nodes.payload_idx[iface.to_u64()].to_u64()
+    // Fill all 9 Interface import slots so take-back has 0 room (and no disks mounted).
+    let filler: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 500u32, 0u32)
+    let s: u64 = RS_INTERFACE_SLOTS
+    while s < RS_INTERFACE_SLOTS * 2u64 {
+        resource.Inventory.set(mut w.nodes.iface_buffer[ifi], s, resource.stack_new(filler, 64i64))
+        s += 1u64
+    }
+    let sync: RsPortBusSync = RsPortBusSync.new()
+    marrow.sim_set_active_mod_slot(sim, slot_rs)
+
+    let k_item: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM)
+    let k_fluid: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_FLUID)
+    let k_fe: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ENERGY)
+
+    provide { marrow.SimHost(sim) } {
+        provide { CfxFaultWorldWrite(sim, fault) } {
+            let _: u32 = rs_sync_portbus_endpoints(mut sync, w)
+
+            // 1. Interface item port is extract-only (port_insert returns 0) -> all 25 retained in overflow_items.
+            assert marrow.sim_port_register_full(sim, k_item, slot_rs, marrow.PORT_ACCESS_EXTRACT, raw_item, 0u32, 25i64, 64i64, 0u32)
+            // Interface fluid port only accepts 40 of 100 back -> 60 retained in overflow_items.
+            assert marrow.sim_port_register_full(sim, k_fluid, slot_rs, marrow.PORT_ACCESS_BOTH, fluid_key.bits, 0u32, 100i64, 1000i64, 0u32)
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| {
+                f.cap_port_insert = true
+                f.port_insert_cap = 40i64
+            })
+            assert rs_take_back_interface_stock(mut w, mut sync)
+            assert cfx_overflow_of(w, item_key.bits) == 25i64
+            assert cfx_overflow_of(w, fluid_key.bits) == 60i64
+            assert RsPortBusSync.raw_stock_count(sync) == 1u64
+
+            // 2. Controller PORT_ACCESS_INSERT (line 1688): room=200, port=500 -> take=200, restore=300, cap=100 -> 200 retained.
+            assert marrow.sim_port_register_full(sim, k_fe, slot_rs, marrow.PORT_ACCESS_INSERT, fe_hash, 0u32, 500i64, 500i64, 0u32)
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| {
+                f.cap_port_insert = true
+                f.port_insert_cap = 100i64
+            })
+            let st1: RsPortBusTickStats = rs_step_portbus_io(mut w, mut sync)
+            assert st1.energy_received == 200i64
+            assert w.nodes.ctrl_energy[ci] == 1000i64
+            assert RsPortBusSync.pending_energy_for(sync, ctrl) == 200i64
+
+            // Free 150 FE on controller -> next step drains 150 from pending_energy first (50 left).
+            w.nodes.ctrl_energy[ci] = 850i64
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.cap_port_insert = false })
+            let st2: RsPortBusTickStats = rs_step_portbus_io(mut w, mut sync)
+            assert st2.energy_received == 150i64
+            assert w.nodes.ctrl_energy[ci] == 1000i64
+            assert RsPortBusSync.pending_energy_for(sync, ctrl) == 50i64
+
+            // Drain remaining 50 pending FE.
+            w.nodes.ctrl_energy[ci] = 950i64
+            let _ = rs_step_portbus_io(mut w, mut sync)
+            assert RsPortBusSync.pending_energy(sync) == 0i64
+
+            // 3. Controller PORT_ACCESS_EXTRACT (line 1640): room=100, port=250, port_extract returns 250 (extra 150),
+            //    port_insert accepts 60 of 150 -> 90 retained, and the 60 put back is NOT wiped by port_register!
+            w.nodes.ctrl_energy[ci] = 900i64
+            assert marrow.sim_port_register_full(sim, k_fe, slot_rs, marrow.PORT_ACCESS_BOTH, fe_hash, 0u32, 250i64, 250i64, 0u32)
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| {
+                f.extra_port_extract = 150i64
+                f.cap_port_insert = true
+                f.port_insert_cap = 60i64
+            })
+            let _ = rs_step_portbus_io(mut w, mut sync)
+            assert w.nodes.ctrl_energy[ci] == 1000i64
+            assert RsPortBusSync.pending_energy_for(sync, ctrl) == 90i64
+            let pv_after: marrow.PortView = rpb_query_self(0i32, 0i32, 64i32, 0i32, marrow.PORT_DOMAIN_ENERGY)
+            assert pv_after.amount == 60i64
+        }
+    }
+}
+
+test "cfx_player_item_details_max_stack_and_lazy_hydration_failed" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let _p1: ai.EntityId = marrow.sim_add_player(sim, CFX_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 })
+
+    let pick: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 901u32, 0u32)
+    let pearl: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 902u32, 0u32)
+    let stone: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 903u32, 0u32)
+    let dirt: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 904u32, 0u32)
+    let ing_pick: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 905u32, 0u32)
+    let ing_pearl: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 906u32, 0u32)
+
+    // MC slots 9, 10, 11, 12 map to RS2 slots 0, 1, 2, 3.
+    marrow.sim_set_player_item_details(sim, CFX_PID, 9u16, cfx_details(1u32))
+    marrow.sim_set_player_item_details(sim, CFX_PID, 10u16, cfx_details(16u32))
+    // Slot 11 has no ItemDetails (absent -> 64); slot 12 has max_stack == 0 (-> 64).
+    marrow.sim_set_player_item_details(sim, CFX_PID, 12u16, cfx_details(0u32))
+
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(CFX_PID, 9u16, marrow.StackHandle { key: pick, amount: 1i64, aux_val: 0u64 })
+        assert marrow.WorldWrite.set_player_slot(CFX_PID, 10u16, marrow.StackHandle { key: pearl, amount: 10i64, aux_val: 0u64 })
+        assert marrow.WorldWrite.set_player_slot(CFX_PID, 11u16, marrow.StackHandle { key: stone, amount: 5i64, aux_val: 0u64 })
+        assert marrow.WorldWrite.set_player_slot(CFX_PID, 12u16, marrow.StackHandle { key: dirt, amount: 5i64, aux_val: 0u64 })
+
+        let st: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut st, 0i32, 0i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+        let _: u32 = craft.RecipeIndex.add_simple(
+            mut st.world.recipes, 1u32, craft.RecipeKind.Shapeless,
+            [craft.Ingredient.item(ing_pick.bits, 1i64)],
+            [craft.Output.guaranteed(pick.bits, 1i64)],
+            "pick",
+        )
+        let _: u32 = craft.RecipeIndex.add_simple(
+            mut st.world.recipes, 2u32, craft.RecipeKind.Shapeless,
+            [craft.Ingredient.item(ing_pearl.bits, 1i64)],
+            [craft.Output.guaranteed(pearl.bits, 1i64)],
+            "pearl",
+        )
+        craft.RecipeIndex.build(mut st.world.recipes)
+
+        let snap: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+        let raw_snap: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+        rhk_pull_player_inv(CFX_PID, mut st, mut snap, mut raw_snap)
+        assert st.player_inv_slots[0u64].max_stack == 1i32
+        assert st.player_inv_slots[1u64].max_stack == 16i32
+        assert st.player_inv_slots[2u64].max_stack == 64i32
+        assert st.player_inv_slots[3u64].max_stack == 64i32
+
+        // rlh_player_inv_insert keeps pickaxes separate (1 + 1) and caps pearls at 16 (10 + 10 -> 16 + 4).
+        assert rlh_player_inv_insert(mut st, pick, 1i64, false) == 1i64
+        assert resource.Inventory.get(st.player_inv, 0u64).amount == 1i64
+        assert resource.Inventory.get(st.player_inv, 4u64).amount == 1i64
+        assert rlh_player_inv_insert(mut st, pearl, 10i64, false) == 10i64
+        assert resource.Inventory.get(st.player_inv, 1u64).amount == 16i64
+        assert resource.Inventory.get(st.player_inv, 5u64).amount == 4i64
+
+        // CraftingGrid output pickup honors max_stack == 1 for pickaxe and 16 for pearl.
+        st.grid_kind = RsGridKind.Crafting
+        let _ = RsLiveState.open_screen(mut st, RsActiveScreen.Grid)
+        let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
+        if b_opt is .Some(b) {
+            let _: bool = storage.ContainerSession.set_slot(mut b.session, 36u16, storage.SlotStack.new(ing_pick.bits, 3i32, 64i32, 0u32))
+            st.active_core_binding = .Some(move b)
+        }
+        assert rs_crafting_grid_evaluate_output(mut st)
+        assert rs_crafting_grid_take_output(mut st, false) == 1u32
+        let car_pick: storage.SlotStack = rhk_get_active_carried(st)
+        assert car_pick.count == 1i32 && car_pick.max_stack == 1i32
+        // Second click cannot stack a second pickaxe onto the cursor.
+        assert rs_crafting_grid_take_output(mut st, false) == 0u32
+        assert rhk_get_active_carried(st).count == 1i32
+
+        // Shift-crafting 30 pearl ingredients crafts at most 16 pearls and never exceeds 16/slot.
+        rhk_set_active_carried(mut st, storage.SlotStack.empty())
+        let b_opt2: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
+        if b_opt2 is .Some(b) {
+            let _: bool = storage.ContainerSession.set_slot(mut b.session, 36u16, storage.SlotStack.new(ing_pearl.bits, 30i32, 64i32, 0u32))
+            st.active_core_binding = .Some(move b)
+        }
+        assert rs_crafting_grid_evaluate_output(mut st)
+        assert rs_crafting_grid_take_output(mut st, true) == 16u32
+        assert resource.Inventory.get(st.player_inv, 5u64).amount == 16i64
+        assert resource.Inventory.get(st.player_inv, 6u64).amount == 4i64
+
+        // Lazy hydration .Failed clears RS_CFG_ACTIVE_SCREEN to "0".
+        reset_rs_live_state()
+        let corrupt: [u8; 4] = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+        assert marrow.Save.save_blob(rhk_world_blob_key(), corrupt)
+        marrow.Save.cfg_set(RS_CFG_ACTIVE_SCREEN, "2")
+        let _ = on_server_tick()
+        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "0") == "0"
+
+        // std.hot handle stays identical across repeated on_server_tick calls on a loaded world (no per-tick box_new leak).
+        assert rs_hooks_world_save(RsLiveState.new())
+        assert on_world_load()
+        let h0: str = marrow.Save.cfg_get(RHK_LIVE_HANDLE_CFG_KEY, "")
+        assert h0.len() == 16u64
+        let t: u32 = 0u32
+        while t < 20u32 {
+            let _ = on_server_tick()
+            assert marrow.Save.cfg_get(RHK_LIVE_HANDLE_CFG_KEY, "") == h0
+            t += 1u32
+        }
+        on_shutdown()
+    }
+}
+
+test "cfx_deferred_host_carried_no_collision_and_blocks_second_screen_open" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let fault: std.sync.Shared<std.sync.Mutex<CfxFault>> = std.sync.Shared.new_mutex<CfxFault>(cfx_fault_none())
+    defer std.sync.Shared.release_mutex(move fault)
+    let _p1: ai.EntityId = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.5f64, z: 1.5f64 })
+    let _p2: ai.EntityId = marrow.sim_add_player(sim, 2u32, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.5f64, z: 1.5f64 })
+
+    let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
+    let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
+    let h_cg: u64 = rs_canonical_block_item_key(RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+
+    provide { marrow.SimHost(sim) } {
+        provide { CfxFaultWorldWrite(sim, fault) } {
+            let seed: RsLiveState = RsLiveState.new()
+            assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+            assert rs_handle_block_place(mut seed, 0i32, 2i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+            assert rs_hooks_world_save(seed)
+            on_init()
+            assert on_world_load()
+
+            // Player 1 opens (1,64,0) with 7 iron synced on host AND an older 6 gold in pending_reload_carried.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 1i32, 64i32, 0i32, 0u32, 1u32, h_cg, 0u32))
+            assert on_block_interact()
+            let car7: storage.SlotStack = storage.SlotStack.new(iron.bits, 7i32, 64i32, 0u32)
+            assert marrow.WorldWrite.set_carried(1u32, marrow.StackHandle { key: iron, amount: 7i64, aux_val: 0u64 })
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    rhk_set_active_carried(mut bv.state, car7)
+                    bv.has_last_synced_carried = true
+                    bv.last_synced_carried_pid = 1u32
+                    bv.last_synced_carried = car7
+                    bv.pending_reload_carried = storage.SlotStack.new(gold.bits, 6i32, 64i32, 0u32)
+                    bv.pending_reload_carried_pid = 1u32
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+
+            // Committed break while set_carried fails: 7 iron goes to pending_host_carried, 6 gold stays intact.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_carried = true })
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_BREAK, 1i32, 64i32, 0i32, RHK_EV_FLAG_COMMITTED, 1u32, 0u64, 0u32))
+            assert on_block_break()
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert bv.pending_reload_carried.count == 6i32
+                    assert bv.pending_host_carried.len() == 1u64
+                    assert bv.pending_host_carried[0u64].pid == 1u32
+                    assert bv.pending_host_carried[0u64].on_host
+                    assert bv.pending_host_carried[0u64].stack.count == 7i32
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+
+            // Server tick refunds non-host 6 gold independently while keeping host-backed 7 iron deferred.
+            let _ = on_server_tick()
+            assert cfx_player_item_total(1u32, gold) == 6i64
+            assert cfx_player_item_total(1u32, iron) == 0i64
+            assert cfx_player_cursor(sim, 1u32).amount == 7i64
+
+            // Opening a second screen (by player 1 or player 2) is blocked while host cursor cannot be cleared.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 2i32, 64i32, 0i32, 0u32, 1u32, h_cg, 0u32))
+            assert !on_block_interact()
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 2i32, 64i32, 0i32, 0u32, 2u32, h_cg, 0u32))
+            assert !on_block_interact()
+
+            // Once set_carried works, player 2 opening (2,64,0) flushes 7 iron strictly to player 1 (never player 2).
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_carried = false })
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 2i32, 64i32, 0i32, 0u32, 2u32, h_cg, 0u32))
+            assert on_block_interact()
+            assert cfx_player_item_total(1u32, iron) == 7i64
+            assert cfx_player_item_total(2u32, iron) == 0i64
+            assert marrow.stack_handle_is_empty(cfx_player_cursor(sim, 1u32))
+
+            on_shutdown()
+        }
+    }
+}
+
+test "cfx_player_leave_denied_set_carried_does_not_dupe_host_cursor" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let fault: std.sync.Shared<std.sync.Mutex<CfxFault>> = std.sync.Shared.new_mutex<CfxFault>(cfx_fault_none())
+    defer std.sync.Shared.release_mutex(move fault)
+    let _p1: ai.EntityId = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 })
+    let _p2: ai.EntityId = marrow.sim_add_player(sim, 2u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 1.5f64 })
+
+    let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
+    let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
+    let h_cg: u64 = rs_canonical_block_item_key(RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+
+    provide { marrow.SimHost(sim) } {
+        provide { CfxFaultWorldWrite(sim, fault) } {
+            let seed: RsLiveState = RsLiveState.new()
+            assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+            assert rs_hooks_world_save(seed)
+            on_init()
+            assert on_world_load()
+
+            // Host holds 5 iron on cursor; mod cursor grew to 8 iron (3 unsynced delta).
+            // Also seed 4 gold in pending_reload_carried for player 1.
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 0i32, 64i32, 0i32, 0u32, 1u32, h_cg, 0u32))
+            assert on_block_interact()
+            assert marrow.WorldWrite.set_carried(1u32, marrow.StackHandle { key: iron, amount: 5i64, aux_val: 0u64 })
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    rhk_set_active_carried(mut bv.state, storage.SlotStack.new(iron.bits, 8i32, 64i32, 0u32))
+                    bv.has_last_synced_carried = true
+                    bv.last_synced_carried_pid = 1u32
+                    bv.last_synced_carried = storage.SlotStack.new(iron.bits, 5i32, 64i32, 0u32)
+                    bv.pending_reload_carried = storage.SlotStack.new(gold.bits, 4i32, 64i32, 0u32)
+                    bv.pending_reload_carried_pid = 1u32
+                    // Also seed a deferred host-backed stack belonging to player 2 (must stay untouched).
+                    bv.pending_host_carried.push(RhkDeferredCarried {
+                        pid: 2u32
+                        on_host: true
+                        stack: storage.SlotStack.new(gold.bits, 9i32, 64i32, 0u32)
+                        host_stack: storage.SlotStack.new(gold.bits, 9i32, 64i32, 0u32)
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+
+            // Player 1 disconnects while set_carried(empty) is rejected.
+            // Host's returnCarriedInventoryMenuItem will return the 5 iron; mod refunds ONLY the 3 unsynced iron + 4 gold.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_carried = true })
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_PLAYER_LEAVE, 0i32, 0i32, 0i32, 0u32, 1u32, 0u64, 0u32))
+            on_player_leave()
+            assert cfx_player_item_total(1u32, iron) == 3i64
+            assert cfx_player_cursor(sim, 1u32).amount == 5i64
+            assert cfx_player_item_total(1u32, gold) == 4i64
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert !bv.has_last_synced_carried
+                    assert storage.SlotStack.is_empty(bv.pending_reload_carried)
+                    assert bv.pending_host_carried.len() == 1u64
+                    assert bv.pending_host_carried[0u64].pid == 2u32
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            // Re-enabling set_carried and ticking must NOT refund player 1's 5 iron a second time.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_carried = false })
+            let _ = on_server_tick()
+            assert cfx_player_item_total(1u32, iron) == 3i64
+            assert cfx_player_item_total(2u32, gold) == 9i64
+
+            on_shutdown()
+        }
+    }
+}
+
+test "cfx_rejected_set_player_slot_swaps_pickup_all_and_drop_plus_deposit" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let fault: std.sync.Shared<std.sync.Mutex<CfxFault>> = std.sync.Shared.new_mutex<CfxFault>(cfx_fault_none())
+    defer std.sync.Shared.release_mutex(move fault)
+    let _p1: ai.EntityId = marrow.sim_add_player(sim, CFX_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.5f64, z: 1.5f64 })
+
+    let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
+    let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
+    let h_cg: u64 = rs_canonical_block_item_key(RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+    let hb0_code: u8 = rgs_encode_slot_action(.HotbarSwap { bar_slot: 0u8 })
+    let pam_code: u8 = rgs_encode_slot_action(.PickupAllMatching)
+    let q_code: u8 = rgs_encode_slot_action(.Drop { full_stack: false })
+
+    provide { marrow.SimHost(sim) } {
+        provide { CfxFaultWorldWrite(sim, fault) } {
+            let seed: RsLiveState = RsLiveState.new()
+            assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
+            assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
+            assert rs_handle_block_place(mut seed, 0i32, 2i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+            let .Some(dnid) = rs_find_node_at(seed.world.nodes, 0i32, 1i32, 64i32, 0i32) else { assert false; return }
+            assert RsWorld.mount_drive_disk(mut seed.world, dnid, 0u64, storage.StorageDisk.item(11u64, 22u64, storage.DISK_ITEM_1K))
+            assert rs_hooks_world_save(seed)
+            on_init()
+            assert on_world_load()
+            let _ = on_server_tick()
+
+            marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 2i32, 64i32, 0i32, 0u32, CFX_PID, h_cg, 0u32))
+            assert on_block_interact()
+
+            // (a1) Player HotbarSwap: RS2 slot 0 (MC 9: 5 iron) <-> RS2 slot 27 (MC 0: 3 gold).
+            //      MC 9 succeeds, MC 0 fails -> MC 9 is reverted cleanly, zero dupe, zero storage spill.
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 9u16, marrow.StackHandle { key: iron, amount: 5i64, aux_val: 0u64 })
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 0u16, marrow.StackHandle { key: gold, amount: 3i64, aux_val: 0u64 })
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let pi: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pr: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pi, mut pr)
+                    let bs: RhkStorageSnap = rhk_snapshot_before_storage(mut bv.state, pi)
+                    let act: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 0i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: hb0_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, act)
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID, pulled_inv: pi, pulled_raw: pr, before_storage: move bs,
+                        before_carried: storage.SlotStack.empty(), has_before_drive: false,
+                        before_drive: [Option<u32>.None; 8], delta_len_before: 0u64, dropped_before: 0u64,
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 1u64 << 0u64 })
+            let _ = on_server_tick()
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 9u16).key.bits == iron.bits
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 9u16).amount == 5i64
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).key.bits == gold.bits
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).amount == 3i64
+
+            // (a2) Player HotbarSwap where MC 9 succeeds, MC 0 fails, AND revert of MC 9 also fails -> queued retry completes swap.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 0u64 })
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert storage.StorageNetwork.get(bv.state.world.storage, iron) == 0i64
+                    let pi: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pr: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pi, mut pr)
+                    let bs: RhkStorageSnap = rhk_snapshot_before_storage(mut bv.state, pi)
+                    let act: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 0i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: hb0_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, act)
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID, pulled_inv: pi, pulled_raw: pr, before_storage: move bs,
+                        before_carried: storage.SlotStack.empty(), has_before_drive: false,
+                        before_drive: [Option<u32>.None; 8], delta_len_before: 0u64, dropped_before: 0u64,
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.slot_write_budget = 1i32 })
+            let _ = on_server_tick()
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert bv.pending_slot_writes.len() == 1u64
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.slot_write_budget = -1i32 })
+            let _ = on_server_tick()
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 9u16).key.bits == gold.bits
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 9u16).amount == 3i64
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).key.bits == iron.bits
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).amount == 5i64
+
+            // (b) Container SwapHotbar: matrix slot 36 (2 gold) <-> hotbar 0 (MC 0: 5 iron), MC 0 fails -> slot 36 reverted to 2 gold.
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let pi: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pr: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pi, mut pr)
+                    rs_sync_active_session_from_player_inv(mut bv.state)
+                    let b_opt: Option<RsScreenBinding> = std.mem.replace(mut bv.state.active_core_binding, Option<RsScreenBinding>.None)
+                    if b_opt is .Some(b) {
+                        let _: bool = storage.ContainerSession.set_slot(mut b.session, 36u16, storage.SlotStack.new(gold.bits, 2i32, 64i32, 0u32))
+                        bv.state.active_core_binding = .Some(move b)
+                    }
+                    let bs: RhkStorageSnap = rhk_snapshot_before_storage(mut bv.state, pi)
+                    let act: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 36i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.ContainerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: hb0_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, act)
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID, pulled_inv: pi, pulled_raw: pr, before_storage: move bs,
+                        before_carried: storage.SlotStack.empty(), has_before_drive: false,
+                        before_drive: [Option<u32>.None; 8], delta_len_before: 0u64, dropped_before: 0u64,
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 1u64 << 0u64 })
+            let _ = on_server_tick()
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).key.bits == iron.bits
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).amount == 5i64
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert storage.StorageNetwork.get(bv.state.world.storage, gold) == 0i64
+                    if bv.state.active_core_binding is .Some(b) {
+                        assert b.session.slots[36u64].item_hash == gold.bits
+                        assert b.session.slots[36u64].count == 2i32
+                    } else {
+                        assert false
+                    }
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+
+            // (c) PickupAll with non-empty before_carried (5 iron) gathers 5 iron from MC 0 -> 10 iron;
+            //     MC 0 write fails -> carried shrinks back to 5 iron (no dupe).
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 0u64 })
+            let car5: storage.SlotStack = storage.SlotStack.new(iron.bits, 5i32, 64i32, 0u32)
+            assert marrow.WorldWrite.set_carried(CFX_PID, marrow.StackHandle { key: iron, amount: 5i64, aux_val: 0u64 })
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let pi: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pr: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pi, mut pr)
+                    rs_sync_active_session_from_player_inv(mut bv.state)
+                    rhk_set_active_carried(mut bv.state, car5)
+                    bv.has_last_synced_carried = true
+                    bv.last_synced_carried_pid = CFX_PID
+                    bv.last_synced_carried = car5
+                    let bs: RhkStorageSnap = rhk_snapshot_before_storage(mut bv.state, pi)
+                    let act: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 37i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.ContainerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: pam_code, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, act)
+                    assert rhk_get_active_carried(bv.state).count == 10i32
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID, pulled_inv: pi, pulled_raw: pr, before_storage: move bs,
+                        before_carried: car5, has_before_drive: false,
+                        before_drive: [Option<u32>.None; 8], delta_len_before: 0u64, dropped_before: 0u64,
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 1u64 << 0u64 })
+            let _ = on_server_tick()
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).amount == 5i64
+            assert cfx_player_cursor(sim, CFX_PID).amount == 5i64
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert rhk_get_active_carried(bv.state).count == 5i32
+                    rhk_set_active_carried(mut bv.state, storage.SlotStack.empty())
+                    rhk_clear_synced_carried(mut bv)
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            assert marrow.WorldWrite.set_carried(CFX_PID, marrow.stack_handle_empty())
+
+            // (d) Same-tick Drop + deposit: MC 0 (RS2 27) has 10 iron, MC 10 (RS2 1) has 5 iron.
+            //     Drop 1 from RS2 27, deposit remaining 9 from RS2 27, deposit 5 from RS2 1 (storage = 14).
+            //     MC 0 write fails, MC 10 succeeds -> storage keeps 5 (not 4!), MC 0 stays 10, 0 dropped.
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 0u64 })
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 0u16, marrow.StackHandle { key: iron, amount: 10i64, aux_val: 0u64 })
+            assert marrow.WorldWrite.set_player_slot(CFX_PID, 10u16, marrow.StackHandle { key: iron, amount: 5i64, aux_val: 0u64 })
+            cfx_clear_drops(sim)
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    let pi: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                    let pr: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                    rhk_pull_player_inv(CFX_PID, mut bv.state, mut pi, mut pr)
+                    let bs: RhkStorageSnap = rhk_snapshot_before_storage(mut bv.state, pi)
+                    let a_drop: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 27i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: q_code, pad: 0u8,
+                    }
+                    let a_dep0: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 27i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: 5u8, pad: 0u8,
+                    }
+                    let a_dep1: RsGuiSdkAction = RsGuiSdkAction {
+                        key: 0u64, amount: 0i64, slot: 1i32, screen_id: RS_SCREEN_CRAFTING_GRID,
+                        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: 5u8, pad: 0u8,
+                    }
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_drop)
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_dep0)
+                    assert rs_gui_sdk_apply_action(mut bv.state, mut bv.ui_state, a_dep1)
+                    assert storage.StorageNetwork.get(bv.state.world.storage, iron) == 14i64
+                    bv.pending_srv_inv_sync = .Some(RhkPendingHudSync {
+                        pid: CFX_PID, pulled_inv: pi, pulled_raw: pr, before_storage: move bs,
+                        before_carried: storage.SlotStack.empty(), has_before_drive: false,
+                        before_drive: [Option<u32>.None; 8], delta_len_before: 0u64, dropped_before: 0u64,
+                    })
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 1u64 << 0u64 })
+            let _ = on_server_tick()
+            assert marrow.WorldRead.player_slot_get(CFX_PID, 0u16).amount == 10i64
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(CFX_PID, 10u16))
+            assert cfx_sum_drops(sim, iron.bits, .None) == 0i64
+            match rhk_try_claim_existing() {
+                .Ready { handle, persisted, slot } => {
+                    let bv: RhkLiveBox = move slot
+                    assert storage.StorageNetwork.get(bv.state.world.storage, iron) == 5i64
+                    rhk_release_live_box(handle, persisted, move bv)
+                }
+                _ => assert false,
+            }
+            std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| { f.deny_slot_mask = 0u64 })
+
+            on_shutdown()
+        }
+    }
+}
+
+test "cfx_acm_pickup_all_commits_wrench_strips_fallback_and_portable_drop_locked" {
+    // 1. rgs_is_primary_slot_code excludes 0u8.
+    assert !rgs_is_primary_slot_code(0u8)
+    assert rgs_is_primary_slot_code(1u8)
+    assert rgs_is_primary_slot_code(5u8)
+    assert rgs_is_primary_slot_code(RGS_ACT_PICKUP_ALL_MATCHING)
+    assert !rgs_is_primary_slot_code(RGS_ACT_UNSUPPORTED)
+
+    // 2. AutocrafterManager player-slot PickupAll commits window so refresh cannot restore gathered pattern.
+    let st: RsLiveState = RsLiveState.new()
+    let ui_st: RsGuiSdkUiState = RsGuiSdkUiState.new()
+    assert rs_handle_block_place(mut st, 0i32, 0i32, 64i32, 0i32, RS_AUTOCRAFTER_MANAGER, RS_COLOR_LIGHT_BLUE)
+    let _ = RsLiveState.open_screen(mut st, RsActiveScreen.AutocrafterManager)
+    let pat_hash: u64 = rs_canonical_item_key(RS_PATTERN).id_hash
+    let pats: [storage.SlotStack; 9] = [storage.SlotStack.empty(); 9]
+    pats[0u64] = storage.SlotStack.new(pat_hash, 1i32, 64i32, 123u32)
+    st.acm_state.groups.push(RsCrafterGroup { node_id: 1u32, name: "C1", visible: true, patterns: pats })
+    let db_opt: Option<RsDeviceBinding> = std.mem.replace(mut st.active_device_binding, Option<RsDeviceBinding>.None)
+    if db_opt is .Some(db) {
+        rs_acm_refresh_window(mut st.acm_state, mut db.session)
+        db.session.carried = storage.SlotStack.new(pat_hash, 1i32, 64i32, 123u32)
+        st.active_device_binding = .Some(move db)
+    } else {
+        assert false
+    }
+    let a_pam: RsGuiSdkAction = RsGuiSdkAction {
+        key: 0u64, amount: 0i64, slot: 0i32, screen_id: rs_screen_id(RsActiveScreen.AutocrafterManager).to_u32(),
+        kind: RsGuiSdkActionKind.PlayerSlotClick, flags: RS_ACT_FLAG_RENDERED, sub: RGS_ACT_PICKUP_ALL_MATCHING, pad: 0u8,
+    }
+    assert rs_gui_sdk_apply_action(mut st, mut ui_st, a_pam)
+    assert rhk_get_active_carried(st).count == 2i32
+    assert storage.SlotStack.is_empty(st.acm_state.groups[0u64].patterns[0u64])
+    let db_opt2: Option<RsDeviceBinding> = std.mem.replace(mut st.active_device_binding, Option<RsDeviceBinding>.None)
+    if db_opt2 is .Some(db) {
+        rs_acm_refresh_window(mut st.acm_state, mut db.session)
+        assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(db.session, 0u16))
+        st.active_device_binding = .Some(move db)
+    }
+
+    // 3. Wrench dismantle of SecurityManager keeps fallback_mask on block_meta_id, strips loose card, releases fb_mid.
+    let st2: RsLiveState = RsLiveState.new()
+    assert rs_handle_block_place(mut st2, 0i32, 1i32, 64i32, 0i32, RS_SECURITY_MANAGER, RS_COLOR_LIGHT_BLUE)
+    let .Some(snid) = rs_find_node_at(st2.world.nodes, 0i32, 1i32, 64i32, 0i32) else { assert false; return }
+    let spi: u64 = st2.world.nodes.payload_idx[snid.to_u64()].to_u64()
+    SecurityManager.set_default_mask(mut st2.phase2.security_managers[spi], PERM_EXTRACT)
+    let dism: RsBlockBreakResult = rs_wrench_dismantle(mut st2, 0i32, 1i32, 64i32, 0i32, 0u64, 1u64)
+    assert dism.broken && dism.block_meta_id != 0u32
+    let .Some(sdata) = rs_lookup_dismantled_block(st2.components, dism.block_meta_id) else { assert false; return }
+    assert sdata.fallback_mask == PERM_EXTRACT
+    let fb_ck: content.CanonicalKey = rs_canonical_item_key(RS_FALLBACK_SECURITY_CARD)
+    let fb_raw: u64 = resource.key_base(rlh_ikey(RS_FALLBACK_SECURITY_CARD)).bits
+    let fb_can: u64 = rs_canonical_to_resource_key(fb_ck, 0u32).bits
+    let ii: u64 = 0u64
+    while ii < dism.items.len() {
+        let b: u64 = resource.key_base(dism.items[ii].key).bits
+        assert b != fb_raw && b != fb_can
+        ii += 1u64
+    }
+    let pi: u64 = 0u64
+    while pi < dism.preserved_drops.len() {
+        assert dism.preserved_drops[pi].key != fb_ck
+        pi += 1u64
+    }
+    assert dism.items.len() == dism.item_meta_ids.len()
+    // Only the dismantled block component remains interned (fb_mid was released).
+    assert component.ComponentInternTable.len(st2.components) == 1u64
+
+    // 4. Dropping the currently open PortableGrid slot is refused.
+    let st3: RsLiveState = RsLiveState.new()
+    let ui3: RsGuiSdkUiState = RsGuiSdkUiState.new()
+    let pg_ck: content.CanonicalKey = rs_canonical_block_item_key(RS_PORTABLE_GRID, 0u8)
+    let pg_rk: resource.ResourceKey = rs_canonical_to_resource_key(pg_ck, 0u32)
+    resource.Inventory.set(mut st3.player_inv, 27u64, resource.stack_new(pg_rk, 1i64))
+    let _ = RsLiveState.open_screen(mut st3, RsActiveScreen.PortableGrid)
+    ui3.locked_player_slot = 27i32
+    assert !rgs_apply_player_slot_drop(mut st3, mut ui3, 27u64, true)
+    assert resource.Inventory.get(st3.player_inv, 27u64).amount == 1i64
+    assert ui3.pending_dropped_items.len() == 0u64
+}
+
+test "cfx_pull_none_uses_cached_max_stack_and_ignores_stale_slot41" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let _p1: ai.EntityId = marrow.sim_add_player(sim, CFX_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 })
+
+    let pick: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 911u32, 0u32)
+    let stone: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 912u32, 0u32)
+    let h_cg: u64 = rs_canonical_block_item_key(RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE).id_hash
+
+    provide { marrow.SimHost(sim) } {
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CRAFTING_GRID, RS_COLOR_LIGHT_BLUE)
+        assert rs_hooks_world_save(seed)
+        on_init()
+        assert on_world_load()
+
+        // Learn pick max_stack == 1 from MC slot 9, then clear ItemDetails (.None) and re-pull.
+        assert marrow.WorldWrite.set_player_slot(CFX_PID, 9u16, marrow.StackHandle { key: pick, amount: 1i64, aux_val: 0u64 })
+        marrow.sim_set_player_item_details(sim, CFX_PID, 9u16, cfx_details(1u32))
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let snap: [resource.ResourceStack; 36] = [resource.stack_empty(); 36]
+                let rsnap: [marrow.StackHandle; 36] = [marrow.stack_handle_empty(); 36]
+                rhk_pull_player_inv(CFX_PID, mut bv.state, mut snap, mut rsnap)
+                assert bv.state.player_inv_slots[0u64].max_stack == 1i32
+                marrow.sim_clear_player_item_details(sim, CFX_PID, 9u16)
+                rhk_pull_player_inv(CFX_PID, mut bv.state, mut snap, mut rsnap)
+                assert bv.state.player_inv_slots[0u64].max_stack == 1i32
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // Open screen; stale slot-41 reporting max_stack=1 while last_synced_carried is pick must NOT poison stone.
+        marrow.sim_set_event_context(sim, cfx_ev(CFX_HOOK_BLOCK_INTERACT, 0i32, 64i32, 0i32, 0u32, CFX_PID, h_cg, 0u32))
+        assert on_block_interact()
+        marrow.sim_set_player_item_details(sim, CFX_PID, 41u16, cfx_details(1u32))
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.has_last_synced_carried = true
+                bv.last_synced_carried_pid = CFX_PID
+                bv.last_synced_carried = storage.SlotStack.new(pick.bits, 1i32, 1i32, 0u32)
+                rhk_set_active_carried(mut bv.state, storage.SlotStack.new(stone.bits, 5i32, 64i32, 0u32))
+                assert rhk_refund_active_carried(mut bv)
+                assert rlh_item_max_stack(bv.state, stone, stone.bits) == 64i32
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // Slot-41 reporting default/stale 64 for synced pick must NOT evict the known max_stack == 1 limit.
+        marrow.sim_set_player_item_details(sim, CFX_PID, 41u16, cfx_details(64u32))
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let pcar: storage.SlotStack = storage.SlotStack.new(pick.bits, 1i32, 1i32, 0u32)
+                bv.has_last_synced_carried = true
+                bv.last_synced_carried_pid = CFX_PID
+                bv.last_synced_carried = pcar
+                rhk_set_active_carried(mut bv.state, pcar)
+                assert rhk_refund_active_carried(mut bv)
+                assert rlh_item_max_stack(bv.state, pick, pick.bits) == 1i32
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        // The two pickaxes must occupy two separate slots (never stacked to 2).
+        assert marrow.WorldRead.player_slot_get(CFX_PID, 9u16).amount == 1i64
+        assert cfx_player_item_total(CFX_PID, pick) == 2i64
+
+        on_shutdown()
+    }
+}

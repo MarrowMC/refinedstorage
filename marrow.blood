@@ -16,6 +16,7 @@ Mod {
         .ServerTick,
         .Hud2d,
         .Input,
+        .PlayerLeave,
         .NetC2s,
         .NetS2c,
         .BlockPlace,

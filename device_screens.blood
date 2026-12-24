@@ -507,9 +507,14 @@ priv fn rds_add_bidir_group_rules(mut s: storage.ContainerSession, grp: u8, in_p
     storage.ContainerSession.add_rule(mut s, grp, RS_GRP_PLAYER_HOTBAR, 1u8, false)
 }
 
-/// Translates a `marrow.SlotAction` emitted by `kit_vanilla.mc_slot_sdk` into a
-/// `(storage.SlotAction, param)` pair ready for `storage.apply_click`.
-pub fn rs_map_ui_slot_action(act: marrow.SlotAction) -> Option<(storage.SlotAction, i32)> {
+/// Translates a `marrow.SlotAction` for a concrete cursor and slot state into a
+/// `(storage.SlotAction, param)` pair ready for `storage.apply_click`, downgrading
+/// `.PickupAllMatching` to `.PickupLeft` when `carried_empty` or `slot_occupied` is `true`.
+pub fn rs_map_ui_slot_action_for(
+    act: marrow.SlotAction,
+    carried_empty: bool,
+    slot_occupied: bool,
+) -> Option<(storage.SlotAction, i32)> {
     match act {
         .None => .None,
         .PickupAll => .Some((storage.SlotAction.PickupLeft, 0i32)),
@@ -526,7 +531,10 @@ pub fn rs_map_ui_slot_action(act: marrow.SlotAction) -> Option<(storage.SlotActi
             }
         },
         .Clone => .Some((storage.SlotAction.CloneCreative, 0i32)),
-        .PickupAllMatching => .Some((storage.SlotAction.PickupAll, 0i32)),
+        .PickupAllMatching => .Some((
+            rs_guard_pickup_all_action(storage.SlotAction.PickupAll, carried_empty, slot_occupied),
+            0i32,
+        )),
         .QuickCraft { drag_mode, .. } => {
             let p: i32 = match drag_mode {
                 1u8 => storage.QUICK_CRAFT_ADD_LEFT,
@@ -537,6 +545,13 @@ pub fn rs_map_ui_slot_action(act: marrow.SlotAction) -> Option<(storage.SlotActi
             .Some((storage.SlotAction.QuickCraft, p))
         },
     }
+}
+
+/// Translates a `marrow.SlotAction` emitted by `kit_vanilla.mc_slot_sdk` into a
+/// `(storage.SlotAction, param)` pair assuming a non-empty cursor and empty target slot for
+/// `.PickupAllMatching`. Live slot handlers should call `rs_map_ui_slot_action_for`.
+pub fn rs_map_ui_slot_action(act: marrow.SlotAction) -> Option<(storage.SlotAction, i32)> {
+    rs_map_ui_slot_action_for(act, false, false)
 }
 
 /// Creative-mode and reach-check flags passed to device container click helpers.

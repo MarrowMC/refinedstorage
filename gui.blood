@@ -4467,9 +4467,29 @@ pub fn rs_grid_sync_from_binding(b: RsScreenBinding, mut grid: GridView) {
     GridView.search_and_sort(mut grid)
 }
 
-/// Translates a `marrow.SlotAction` emitted by `kit_vanilla.mc_slot_sdk` into a
-/// `(storage.SlotAction, param)` pair ready for `storage.apply_click`.
-pub fn rs_marrow_slot_action_to_storage(act: marrow.SlotAction) -> Option<(storage.SlotAction, i32)> {
+/// Downgrades `storage.SlotAction.PickupAll` (emitted for `marrow.SlotAction.PickupAllMatching`)
+/// to `storage.SlotAction.PickupLeft` when the cursor is empty or the clicked slot is occupied,
+/// so rapid clicks are not silently dropped as `NoChange`.
+pub fn rs_guard_pickup_all_action(
+    action: storage.SlotAction,
+    carried_empty: bool,
+    slot_occupied: bool,
+) -> storage.SlotAction {
+    if action == storage.SlotAction.PickupAll && (carried_empty || slot_occupied) {
+        storage.SlotAction.PickupLeft
+    } else {
+        action
+    }
+}
+
+/// Translates a `marrow.SlotAction` for a concrete cursor and slot state into a
+/// `(storage.SlotAction, param)` pair ready for `storage.apply_click`, downgrading
+/// `.PickupAllMatching` to `.PickupLeft` when `carried_empty` or `slot_occupied` is `true`.
+pub fn rs_marrow_slot_action_to_storage_for(
+    act: marrow.SlotAction,
+    carried_empty: bool,
+    slot_occupied: bool,
+) -> Option<(storage.SlotAction, i32)> {
     match act {
         .None => .None,
         .PickupAll => .Some((storage.SlotAction.PickupLeft, 0i32)),
@@ -4484,7 +4504,10 @@ pub fn rs_marrow_slot_action_to_storage(act: marrow.SlotAction) -> Option<(stora
             .Some((storage.SlotAction.ThrowOne, 0i32))
         },
         .Clone => .Some((storage.SlotAction.CloneCreative, 0i32)),
-        .PickupAllMatching => .Some((storage.SlotAction.PickupAll, 0i32)),
+        .PickupAllMatching => .Some((
+            rs_guard_pickup_all_action(storage.SlotAction.PickupAll, carried_empty, slot_occupied),
+            0i32,
+        )),
         .QuickCraft { drag_mode, .. } => {
             let p: i32 = if drag_mode == 1u8 {
                 storage.QUICK_CRAFT_END_LEFT
@@ -4496,6 +4519,13 @@ pub fn rs_marrow_slot_action_to_storage(act: marrow.SlotAction) -> Option<(stora
             .Some((storage.SlotAction.QuickCraft, p))
         },
     }
+}
+
+/// Translates a `marrow.SlotAction` emitted by `kit_vanilla.mc_slot_sdk` into a
+/// `(storage.SlotAction, param)` pair assuming a non-empty cursor and empty target slot for
+/// `.PickupAllMatching`. Live slot handlers should call `rs_marrow_slot_action_to_storage_for`.
+pub fn rs_marrow_slot_action_to_storage(act: marrow.SlotAction) -> Option<(storage.SlotAction, i32)> {
+    rs_marrow_slot_action_to_storage_for(act, false, false)
 }
 
 /// Computes `(clamped_scroll_y, snapped_thumb_offset_y, can_scroll)` for a scrollbar track.
@@ -4655,7 +4685,7 @@ priv fn rg_sdk_draw_session_slot(
     let iv: marrow.ItemView = rg_sdk_item_view(st.item_hash, st.count.to_i64(), st.meta_id, false)
     let act: marrow.SlotAction = kit_vanilla.mc_slot_sdk(th, id, iv, eff_flags, r)
     res.emitted_slots += 1u32
-    if rs_marrow_slot_action_to_storage(act) is .Some((sa, param)) {
+    if rs_marrow_slot_action_to_storage_for(act, storage.SlotStack.is_empty(b.session.carried), !storage.SlotStack.is_empty(st)) is .Some((sa, param)) {
         let cr: storage.ClickResult = storage.apply_click(
             mut b.session,
             b.session.screen_rev,
