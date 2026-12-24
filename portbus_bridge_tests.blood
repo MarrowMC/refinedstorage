@@ -1,6 +1,6 @@
 namespace refinedstorage
 
-// Pure-Blood `marrow.SimHostV2` tests for `mods/refinedstorage/portbus_bridge.blood`.
+// Pure-Blood `marrow.SimHost` tests for `mods/refinedstorage/portbus_bridge.blood`.
 //
 // Exercises the cross-mod `PortBus` bridge across a live 3-mod Stoneworks factory loop
 // (slot 8 RS2, slot 9 simulated Ender IO StirlingGen + SagMill, slot 10 simulated Mekanism
@@ -173,12 +173,12 @@ test "portbus_bridge_three_mod_stoneworks_factory_loop" {
     let k_smelt_out: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 5i32, 64i32, 1i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ITEM)
 
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_register(0i32, 3i32, 64i32, 1i32, mesh.FACE_NORTH, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_INSERT, 64i64)
         assert marrow.WorldWrite.port_register(0i32, 3i32, 64i32, 1i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_EXTRACT, 64i64)
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_MEK)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_register(0i32, 5i32, 64i32, 1i32, mesh.FACE_NORTH, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_INSERT, 64i64)
         assert marrow.WorldWrite.port_register(0i32, 5i32, 64i32, 1i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_EXTRACT, 64i64)
     }
@@ -247,7 +247,7 @@ test "portbus_bridge_three_mod_stoneworks_factory_loop" {
                 sag_sand -= push_s
             }
         }
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             let cv: marrow.PortView = marrow.WorldRead.port_query_neighbor(0i32, -1i32, 64i32, 0i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ENERGY)
             if cv.present {
                 let sent: i64 = marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, cv.face, marrow.PORT_DOMAIN_ENERGY, TEST_FE_HASH, 0u32, 500i64, false)
@@ -299,7 +299,7 @@ test "portbus_bridge_three_mod_stoneworks_factory_loop" {
             }
             let _ = RsWorld.step_autocrafts(mut w)
         }
-        let st: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } {
+        let st: RsPortBusTickStats = provide { marrow.SimHost(sim) } {
             rs_step_portbus_io(mut w, mut sync)
         }
         assert st.items_voided == 0i64
@@ -342,19 +342,19 @@ test "portbus_bridge_three_mod_stoneworks_factory_loop" {
 
     // External mod cannot extract FE from RS2 Controller (`PORT_ACCESS_INSERT` only).
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 0i32, 64i32, 0i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ENERGY, TEST_FE_HASH, 0u32, 100i64, false) == 0i64
     }
 
     // Breaking Controller triggers `port_unregister`.
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     assert RsNodePool.remove_node(mut w.nodes, ctrl)
-    let diff: u32 = provide { marrow.SimHostV2(sim) } {
+    let diff: u32 = provide { marrow.SimHost(sim) } {
         rs_sync_portbus_endpoints(mut sync, w)
     }
     assert diff == 1u32 && sync.last_unregistered == 1u32
     assert marrow.sim_port_get(sim, k_ctrl).is_none()
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !marrow.WorldRead.port_query_neighbor(0i32, -1i32, 64i32, 0i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ENERGY).present
     }
 }
@@ -388,14 +388,14 @@ test "portbus_bridge_fluid_and_upgrade_batch_and_filters" {
     // Without Stack Upgrade: 1 bucket imported on tick 1; then Speed=0 waits 20 ticks (19 idle ticks).
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let s1: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let s1: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert s1.fluids_imported == bkt && s1.fluids_exported == bkt
     assert pbt_port_amt(sim, k_tank_in) == 99i64 * bkt
     assert pbt_port_amt(sim, k_tank_out) == bkt
 
     let idle: u32 = 0u32
     while idle < 19u32 {
-        let si: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+        let si: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
         assert si.fluids_imported == 0i64 && si.fluids_exported == 0i64
         idle += 1u32
     }
@@ -406,7 +406,7 @@ test "portbus_bridge_fluid_and_upgrade_batch_and_filters" {
     up_stk.speed = 4u8
     assert RsWorld.apply_node_upgrades(mut w, imp_f, up_stk)
     assert RsWorld.apply_node_upgrades(mut w, exp_f, up_stk)
-    let s2: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let s2: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert s2.fluids_imported == 64i64 * bkt && s2.fluids_exported == 64i64 * bkt
     assert pbt_port_amt(sim, k_tank_in) == 35i64 * bkt
     assert pbt_port_amt(sim, k_tank_out) == 65i64 * bkt
@@ -426,7 +426,7 @@ test "portbus_bridge_fluid_and_upgrade_batch_and_filters" {
     resource.ResourceFilter.add_key(mut f_exact, sword_m42)
     assert RsNodePool.set_importer_filter(mut w.nodes, imp_m, move f_exact)
     assert marrow.sim_port_register_full(sim, k_src_m, SLOT_EIO, marrow.PORT_ACCESS_BOTH, sword_m77.bits, 77u32, 10i64, 64i64, 0u32)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_src_m) == 10i64
 
     // Fuzzy whitelist for sword_plain accepts meta 77 and preserves meta 77; regulator leaves >= 4 behind.
@@ -437,7 +437,7 @@ test "portbus_bridge_fluid_and_upgrade_batch_and_filters" {
     assert RsNodePool.set_importer_regulator_slot(mut w.nodes, imp_m, 2u64, sword_plain, 4i64, false)
     let t: u32 = 0u32
     while t < 4u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
         t += 1u32
     }
     assert pbt_port_amt(sim, k_src_m) == 4i64
@@ -458,7 +458,7 @@ test "portbus_bridge_fluid_and_upgrade_batch_and_filters" {
     up_m.regulator = true
     assert RsWorld.apply_node_upgrades(mut w, exp_m, up_m)
     assert RsNodePool.set_exporter_regulator(mut w.nodes, exp_m, 5i64)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_dst_m) == 5i64
     assert storage.StorageNetwork.get(w.storage, sword_m77) == 2i64
     assert storage.StorageNetwork.get(w.storage, sword_m42) == 3i64
@@ -476,7 +476,7 @@ test "portbus_bridge_fluid_and_upgrade_batch_and_filters" {
     up_v.speed = 4u8
     assert RsWorld.apply_node_upgrades(mut wf_full, imp_v, up_v)
     // Without void_upgrade, full disk leaves items untouched.
-    let sv0: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut wf_full, mut sync_v) }
+    let sv0: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut wf_full, mut sync_v) }
     assert sv0.items_voided == 0i64 && pbt_port_amt(sim, k_vsrc) == 20i64
     // Enable void_upgrade -> discards all 20 dirt on next pulse.
     up_v.void_upgrade = true
@@ -484,7 +484,7 @@ test "portbus_bridge_fluid_and_upgrade_batch_and_filters" {
     let voided_sum: i64 = 0i64
     t = 0u32
     while t < 4u32 {
-        let sv: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut wf_full, mut sync_v) }
+        let sv: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut wf_full, mut sync_v) }
         voided_sum += sv.items_voided
         t += 1u32
     }
@@ -501,7 +501,7 @@ test "portbus_bridge_vanilla_fallback_and_exporter_autocraft" {
 
     // Vanilla chest at (5, 64, 0) with 20 planks (NO PortBus registered).
     marrow.sim_add_storage_port(sim, 0i32, 5i32, 64i32, 0i32, mesh.FACE_MASK_ALL, resource.kind_mask_all(), 27u64, 64i64)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.storage_transfer(0i32, 5i32, 64i32, 0i32, mesh.FACE_WEST, plank, 20i64, false).moved == 20i64
     }
 
@@ -542,7 +542,7 @@ test "portbus_bridge_vanilla_fallback_and_exporter_autocraft" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let s1: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let s1: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert s1.items_imported == 14i64
     assert s1.autocrafts_triggered == 1u32
     assert storage.StorageNetwork.get(w.storage, plank) == 12i64
@@ -551,10 +551,10 @@ test "portbus_bridge_vanilla_fallback_and_exporter_autocraft" {
 
     let t: u32 = 0u32
     while t < 4u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
         t += 1u32
     }
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldRead.port_slot_get(0i32, 5i32, 64i32, 0i32, mesh.FACE_WEST, 0u16).amount == 6i64
         assert marrow.WorldRead.port_slot_get(0i32, 7i32, 64i32, 0i32, mesh.FACE_WEST, 0u16).amount == 4i64
     }
@@ -579,19 +579,19 @@ test "portbus_bridge_external_storage_sync_and_flush" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let s1: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let s1: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert s1.ext_storage_synced == 1u32
     assert storage.StorageNetwork.get(w.storage, iron) == 50i64
 
     // Insert 30 iron -> high-priority ExternalStorage -> flushed into barrel (50 -> 80).
     assert storage.StorageNetwork.insert(mut w.storage, iron, 30i64, false) == 30i64
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_barrel) == 80i64
     assert RsWorld.total_disk_amount(w) == 0i64
 
     // Insert 15 gold while barrel holds iron -> PortBus rejects gold -> routed safely to disk (zero loss!).
     assert storage.StorageNetwork.insert(mut w.storage, gold, 15i64, false) == 15i64
-    let s3: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let s3: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert s3.items_voided == 0i64
     assert pbt_port_amt(sim, k_barrel) == 80i64
     assert storage.StorageNetwork.get(w.storage, gold) == 15i64
@@ -599,20 +599,20 @@ test "portbus_bridge_external_storage_sync_and_flush" {
 
     // Extract 25 iron -> flushed as port_extract from barrel (80 -> 55).
     assert storage.StorageNetwork.extract(mut w.storage, iron, 25i64, true, false) == 25i64
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_barrel) == 55i64
 
     // Access mode: ACCESS_EXTRACT_ONLY prevents inserting iron into barrel (goes to disk instead).
     assert RsWorld.set_external_storage_access(mut w, ext, storage.ACCESS_EXTRACT_ONLY)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.insert(mut w.storage, iron, 10i64, false) == 10i64
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_barrel) == 55i64
     assert RsWorld.total_disk_amount(w) == 25i64
 
     // Removing ExternalStorage unmounts without leaving ghost items.
     assert RsNodePool.remove_node(mut w.nodes, ext)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.get(w.storage, iron) == 10i64
     assert storage.StorageNetwork.get(w.storage, gold) == 15i64
 
@@ -624,7 +624,7 @@ test "portbus_bridge_external_storage_sync_and_flush" {
     let up_s: UpgradeSet = UpgradeSet.empty()
     up_s.stack = true
     assert RsWorld.apply_node_upgrades(mut w, imp_same, up_s)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_barrel) == 55i64
     assert RsWorld.total_disk_amount(w) == 25i64
 }
@@ -661,7 +661,7 @@ test "portbus_bridge_interface_push_pull_and_autocraft_return" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let reg: u32 = provide { marrow.SimHostV2(sim) } { rs_sync_portbus_endpoints(mut sync, w) }
+    let reg: u32 = provide { marrow.SimHost(sim) } { rs_sync_portbus_endpoints(mut sync, w) }
     assert reg == 3u32 && sync.last_registered == 3u32
 
     // Start processing autocraft for 4 ingots; external mod pushes 4 ingots into Interface.
@@ -672,7 +672,7 @@ test "portbus_bridge_interface_push_pull_and_autocraft_return" {
     assert RsWorld.running_task_count(w) == 1u32
 
     marrow.sim_set_active_mod_slot(sim, SLOT_MEK)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let iv: marrow.PortView = marrow.WorldRead.port_query_neighbor(0i32, 1i32, 64i32, 30i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM)
         assert iv.present && iv.access == marrow.PORT_ACCESS_BOTH
         assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 30i32, iv.face, marrow.PORT_DOMAIN_ITEM, ingot.bits, 0u32, 4i64, false) == 4i64
@@ -683,7 +683,7 @@ test "portbus_bridge_interface_push_pull_and_autocraft_return" {
     assert RsNodePool.set_interface_export_slot(mut w.nodes, iface, 1u64, .Some(resource.stack_new(lava, 3i64 * bkt)))
 
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let st: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let st: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert st.interface_imported == 4i64
     assert RsWorld.running_task_count(w) == 0u32
     assert storage.StorageNetwork.get(w.storage, ingot) == 4i64
@@ -694,17 +694,17 @@ test "portbus_bridge_interface_push_pull_and_autocraft_return" {
 
     // External mod pulls 6 coal; RS2 tops back up to 16.
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 0i32, 64i32, 30i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM, coal.bits, 0u32, 6i64, false) == 6i64
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_if_item) == 16i64
     assert storage.StorageNetwork.get(w.storage, coal) == 28i64
 
     // Break Interface -> staged 16 coal and 3 buckets lava rescued into storage; both endpoints unregistered.
     assert RsNodePool.remove_node(mut w.nodes, iface)
-    let sb: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sb: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sb.endpoints_unregistered == 2u32
     assert marrow.sim_port_get(sim, k_if_item).is_none()
     assert marrow.sim_port_get(sim, k_if_fluid).is_none()
@@ -723,25 +723,25 @@ test "portbus_bridge_controller_edges_and_chained_crafters" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    assert provide { marrow.SimHostV2(sim) } { rs_sync_portbus_endpoints(mut sync, w) } == 2u32
+    assert provide { marrow.SimHost(sim) } { rs_sync_portbus_endpoints(mut sync, w) } == 2u32
     // Steady-state unchanged topology: 0 changes and 0 heap allocations.
-    assert provide { marrow.SimHostV2(sim) } { pbt_sync_no_alloc_loop(mut sync, w, 16u32) } == 0u32
+    assert provide { marrow.SimHost(sim) } { pbt_sync_no_alloc_loop(mut sync, w, 16u32) } == 0u32
 
     // CreativeController has capacity 0 and rejects inserts.
     let k_cre: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 40i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ENERGY)
     let .Some(cre_v) = marrow.sim_port_get(sim, k_cre) else { assert false; return }
     assert cre_v.capacity == 0i64 && cre_v.access == marrow.PORT_ACCESS_INSERT
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 40i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ENERGY, TEST_FE_HASH, 0u32, 100i64, false) == 0i64
     }
 
     // Push 800 FE into c_edge port, then manually credit 600 FE -> only 400 room left, 400 FE preserved in port!
     let k_edge: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, std.i32.MAX, 64i32, 0i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ENERGY)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_insert(0i32, std.i32.MAX, 64i32, 0i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ENERGY, TEST_FE_HASH, 0u32, 800i64, false) == 800i64
     }
     assert RsWorld.add_controller_energy(mut w, c_edge, 600i64) == 600i64
-    let se: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let se: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert se.energy_received == 400i64
     assert w.nodes.ctrl_energy[0u64] == 1000i64
     assert pbt_port_amt(sim, k_edge) == 400i64
@@ -749,7 +749,7 @@ test "portbus_bridge_controller_edges_and_chained_crafters" {
     // Wrong owner mod slot must not dupe FE into Controller.
     w.nodes.ctrl_energy[0u64] = 800i64
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    let sw: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sw: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sw.energy_received == 0i64
     assert w.nodes.ctrl_energy[0u64] == 800i64
     assert pbt_port_amt(sim, k_edge) == 400i64
@@ -783,21 +783,21 @@ test "portbus_bridge_controller_edges_and_chained_crafters" {
     assert plan.ok && RsWorld.start_autocraft(mut w, plan).is_some()
     assert RsWorld.step_autocrafts(mut w) == 1u32
 
-    let sc1: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sc1: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sc1.crafter_dispatched == 2i64 && pbt_port_amt(sim, k_mach) == 2i64 && pbt_world_dispatched_total(w) == 3i64
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 2i32, 64i32, 50i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM, sand.bits, 0u32, 2i64, false) == 2i64
     }
-    let sc2: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sc2: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sc2.crafter_dispatched == 2i64 && pbt_port_amt(sim, k_mach) == 2i64 && pbt_world_dispatched_total(w) == 1i64
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 2i32, 64i32, 50i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM, sand.bits, 0u32, 2i64, false) == 2i64
     }
-    let sc3: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sc3: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sc3.crafter_dispatched == 1i64 && pbt_port_amt(sim, k_mach) == 1i64 && w.dispatched_items.len() == 0u64
 
     // Shutdown cleanly unregisters all remaining endpoints.
-    let unreg: u32 = provide { marrow.SimHostV2(sim) } { rs_unregister_all_portbus_endpoints(mut sync) }
+    let unreg: u32 = provide { marrow.SimHost(sim) } { rs_unregister_all_portbus_endpoints(mut sync) }
     assert unreg == 2u32 && RsPortBusSync.registered_count(sync) == 0u64
     assert marrow.sim_port_get(sim, k_edge).is_none()
     assert marrow.sim_port_get(sim, k_cre).is_none()
@@ -846,12 +846,12 @@ test "portbus_bridge_shared_crafters_ext_void_fluid_and_iface_clear" {
     let got_m2: i64 = 0i64
     let step: u32 = 0u32
     while step < 5u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
         if step == 0u32 {
             // Machine 1 holds 2 sand -> LockUntilEmpty reports not empty.
             assert !w.nodes.crafter_machine_empty[0u64]
         }
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             got_m1 += marrow.WorldWrite.port_extract(0i32, 1i32, 64i32, 60i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM, sand.bits, 0u32, 64i64, false)
             got_m2 += marrow.WorldWrite.port_extract(0i32, 1i32, 64i32, 62i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM, sand.bits, 0u32, 64i64, false)
         }
@@ -859,7 +859,7 @@ test "portbus_bridge_shared_crafters_ext_void_fluid_and_iface_clear" {
     }
     assert got_m1 == 4i64 && got_m2 == 3i64
     assert w.dispatched_items.len() == 0u64
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert w.nodes.crafter_machine_empty[0u64]
 
     // ExternalStorage fluid sync + ACCESS_INSERT_ONLY + void_excess on full/type-mismatch.
@@ -867,13 +867,13 @@ test "portbus_bridge_shared_crafters_ext_void_fluid_and_iface_clear" {
     assert marrow.sim_port_register_full(sim, k_tank, SLOT_MEK, marrow.PORT_ACCESS_BOTH, oil.bits, 0u32, 2i64 * bkt, 4i64 * bkt, 0u32)
     let ext_f: u32 = RsNodePool.add_external_storage(mut w.nodes, 0i32, 0i32, 64i32, 70i32, RS_COLOR_GRAY, RS_NO_PAYLOAD, RS_NO_PAYLOAD, 50i32, storage.ACCESS_INSERT_ONLY)
     assert RsNodePool.set_node_facing(mut w.nodes, ext_f, world_pool.FACE_EAST)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.get(w.storage, oil) == 2i64 * bkt
     // ACCESS_INSERT_ONLY prevents extracting oil from external tank.
     assert storage.StorageNetwork.extract(mut w.storage, oil, bkt, true, false) == 0i64
     // Inserting 3 buckets fills tank to 4 and puts 1 bucket onto lower-priority fluid disk.
     assert storage.StorageNetwork.insert(mut w.storage, oil, 3i64 * bkt, false) == 3i64 * bkt
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_tank) == 4i64 * bkt
     assert storage.StorageNetwork.get(w.storage, oil) == 5i64 * bkt
 
@@ -884,11 +884,11 @@ test "portbus_bridge_shared_crafters_ext_void_fluid_and_iface_clear" {
     assert RsNodePool.set_node_facing(mut w.nodes, ext_v, world_pool.FACE_EAST)
     let up_v: UpgradeSet = UpgradeSet.empty()
     up_v.void_upgrade = true
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert RsWorld.apply_node_upgrades(mut w, ext_v, up_v)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.insert(mut w.storage, junk, 9i64, false) == 9i64
-    let sv: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sv: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sv.items_voided == 9i64
     assert storage.StorageNetwork.get(w.storage, junk) == 0i64
     assert pbt_port_amt(sim, k_bin) == 5i64
@@ -897,18 +897,18 @@ test "portbus_bridge_shared_crafters_ext_void_fluid_and_iface_clear" {
     let iface: u32 = RsNodePool.add_interface(mut w.nodes, 0i32, 0i32, 64i32, 80i32)
     let k_ii: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 80i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM)
     assert RsNodePool.set_interface_export_slot(mut w.nodes, iface, 0u64, .Some(resource.stack_new(stone, 6i64)))
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_ii) == 6i64
     assert storage.StorageNetwork.get(w.storage, stone) == 9i64
     assert RsNodePool.set_interface_export_slot(mut w.nodes, iface, 0u64, .None)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_ii) == 0i64
     assert storage.StorageNetwork.get(w.storage, stone) == 15i64
     let k_if: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 80i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_FLUID)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 80i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_FLUID, oil.bits, 0u32, 2i64 * bkt, false) == 2i64 * bkt
     }
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_if) == 0i64
     assert storage.StorageNetwork.get(w.storage, oil) == 7i64 * bkt
 
@@ -924,12 +924,12 @@ test "portbus_bridge_shared_crafters_ext_void_fluid_and_iface_clear" {
     assert RsNodePool.set_importer_filter(mut w.nodes, imp_bl, move bl)
     let k_bl: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 85i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM)
     assert marrow.sim_port_register_full(sim, k_bl, SLOT_EIO, marrow.PORT_ACCESS_BOTH, junk.bits, 0u32, 4i64, 64i64, 0u32)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_bl) == 4i64
     assert marrow.sim_port_register_full(sim, k_bl, SLOT_EIO, marrow.PORT_ACCESS_BOTH, stone.bits, 0u32, 3i64, 64i64, 0u32)
     let bt: u32 = 0u32
     while bt < 4u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
         bt += 1u32
     }
     assert pbt_port_amt(sim, k_bl) == 0i64
@@ -956,7 +956,7 @@ test "portbus_bridge_ext_storage_split_domain_permissions" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
 
     // Item port is insert-only: must NOT become extractable just because fluid is extractable.
     assert storage.StorageNetwork.get(w.storage, iron) == 20i64
@@ -968,22 +968,22 @@ test "portbus_bridge_ext_storage_split_domain_permissions" {
     assert storage.StorageNetwork.extract(mut w.storage, water, bkt, true, false) == bkt
     assert storage.StorageNetwork.insert(mut w.storage, water, 2i64 * bkt, false) == 2i64 * bkt
 
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_item) == 30i64
     assert pbt_port_amt(sim, k_fluid) == 3i64 * bkt
 
     // Intersecting with node ACCESS_INSERT_ONLY turns fluid effective access to 0 (neither insert nor extract).
     assert RsWorld.set_external_storage_access(mut w, ext, storage.ACCESS_INSERT_ONLY)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.extract(mut w.storage, iron, 1i64, true, false) == 0i64
     // Only the 2 buckets on the disk are extractable, not the 3 buckets in the external tank.
     assert storage.StorageNetwork.extract(mut w.storage, water, 10i64 * bkt, true, false) == 2i64 * bkt
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_fluid) == 3i64 * bkt
 
     // Removing ExternalStorage unmounts BOTH domain ExternalSources cleanly (no ghost items/fluids).
     assert RsNodePool.remove_node(mut w.nodes, ext)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.get(w.storage, iron) == 0i64
     assert storage.StorageNetwork.get(w.storage, water) == 0i64
     assert w.storage.ext_sources.len() == 0u64
@@ -1023,7 +1023,7 @@ test "portbus_bridge_confirmed_physical_debits_no_dupes" {
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     // Sync snapshot without running exporter yet.
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         rpb_ensure_sync_capacities(mut sync, w.nodes)
         let st0: RsPortBusTickStats = RsPortBusTickStats.empty()
         rpb_sync_external_storages(mut w, mut sync, mut st0)
@@ -1033,7 +1033,7 @@ test "portbus_bridge_confirmed_physical_debits_no_dupes" {
     // Simulate external mod draining 7 of 10 copper before exporter executes (only 3 left physically).
     assert marrow.sim_port_register_full(sim, k_src, SLOT_EIO, marrow.PORT_ACCESS_BOTH, copper.bits, 0u32, 3i64, 64i64, 0u32)
     let st_exp: RsPortBusTickStats = RsPortBusTickStats.empty()
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         rpb_step_exporters(mut w, mut sync, mut st_exp)
     }
     // Only physically confirmed debit (2 disk + 3 barrel = 5) is exported, never 12!
@@ -1044,7 +1044,7 @@ test "portbus_bridge_confirmed_physical_debits_no_dupes" {
 
     // Zero-debit case: fluid source becomes locked mid-tick -> 0 confirmed debit and snapshot reconciled.
     assert marrow.sim_port_register_full(sim, k_fsrc, SLOT_MEK, marrow.PORT_ACCESS_BOTH, brine.bits, 0u32, 5i64 * bkt, 8i64 * bkt, marrow.PORT_FLAG_LOCKED)
-    let got_f: i64 = provide { marrow.SimHostV2(sim) } {
+    let got_f: i64 = provide { marrow.SimHost(sim) } {
         let stf: RsPortBusTickStats = RsPortBusTickStats.empty()
         rpb_extract_confirmed(mut w, mut sync, brine, 4i64 * bkt, mut stf)
     }
@@ -1073,21 +1073,21 @@ test "portbus_bridge_interface_break_rescues_actual_external_deposits" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_if_i) == 4i64
     assert storage.StorageNetwork.get(w.storage, coal) == 6i64
 
     // External mod pushes 9 extra coal on top of the 4 locally staged (13 total) AND 3 buckets lava
     // into the previously empty fluid endpoint right before the Interface is broken!
     marrow.sim_set_active_mod_slot(sim, SLOT_MEK)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 99i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM, coal.bits, 0u32, 9i64, false) == 9i64
         assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 99i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_FLUID, lava.bits, 0u32, 3i64 * bkt, false) == 3i64 * bkt
     }
     assert RsNodePool.remove_node(mut w.nodes, iface)
 
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let sb: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sb: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sb.endpoints_unregistered == 2u32
     assert marrow.sim_port_get(sim, k_if_i).is_none()
     assert marrow.sim_port_get(sim, k_if_f).is_none()
@@ -1097,22 +1097,22 @@ test "portbus_bridge_interface_break_rescues_actual_external_deposits" {
 
     // A brand-new foreign barrel placed at the old coordinates afterwards must NOT be drained.
     assert marrow.sim_port_register_full(sim, k_if_i, SLOT_EIO, marrow.PORT_ACCESS_BOTH, diamond.bits, 0u32, 12i64, 64i64, 0u32)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, k_if_i) == 12i64
     assert storage.StorageNetwork.get(w.storage, diamond) == 0i64
 
     // Empty Interface with a different-item external deposit right before break (even while network inactive).
     let iface2: u32 = RsNodePool.add_interface(mut w.nodes, 0i32, 0i32, 64i32, 100i32)
     let k_if2: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 100i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_sync_portbus_endpoints(mut sync, w) }
+    let _ = provide { marrow.SimHost(sim) } { rs_sync_portbus_endpoints(mut sync, w) }
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 100i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM, diamond.bits, 0u32, 7i64, false) == 7i64
     }
     w.network_active = false
     assert RsNodePool.remove_node(mut w.nodes, iface2)
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let sb2: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let sb2: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert sb2.endpoints_unregistered == 2u32
     assert marrow.sim_port_get(sim, k_if2).is_none()
     assert storage.StorageNetwork.get(w.storage, diamond) == 7i64
@@ -1201,7 +1201,7 @@ test "portbus_bridge_raw_64bit_hashes_external_storage_and_roundtrip" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let s1: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let s1: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert s1.ext_storage_synced == 1u32
     assert storage.StorageNetwork.get(w.storage, spruce_key) == 4i64
     assert storage.StorageNetwork.get(w.storage, fluid_key) == 2i64 * bkt
@@ -1209,7 +1209,7 @@ test "portbus_bridge_raw_64bit_hashes_external_storage_and_roundtrip" {
     // Inserting 3 more folded items and 1 bucket fluid preserves the original raw 64-bit hashes on the bus.
     assert storage.StorageNetwork.insert(mut w.storage, spruce_key, 3i64, false) == 3i64
     assert storage.StorageNetwork.insert(mut w.storage, fluid_key, bkt, false) == bkt
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     match marrow.sim_port_get(sim, k_barrel) {
         .Some(v) => assert v.resource_hash == spruce_raw && v.meta_id == 0u32 && v.amount == 7i64,
         .None => assert false,
@@ -1223,7 +1223,7 @@ test "portbus_bridge_raw_64bit_hashes_external_storage_and_roundtrip" {
     // Extracting 5 items and 2 buckets extracts using the original raw 64-bit hashes.
     assert storage.StorageNetwork.extract(mut w.storage, spruce_key, 5i64, true, false) == 5i64
     assert storage.StorageNetwork.extract(mut w.storage, fluid_key, 2i64 * bkt, true, false) == 2i64 * bkt
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     match marrow.sim_port_get(sim, k_barrel) {
         .Some(v) => assert v.resource_hash == spruce_raw && v.amount == 2i64,
         .None => assert false,
@@ -1247,7 +1247,7 @@ test "portbus_bridge_raw_64bit_hashes_external_storage_and_roundtrip" {
     assert marrow.sim_port_register_full(sim, k_src, SLOT_EIO, marrow.PORT_ACCESS_BOTH, imp_raw, 0u32, 2i64, 64i64, 0u32)
     let imp: u32 = RsNodePool.add_importer(mut w.nodes, 0i32, 0i32, 64i32, 25i32, RS_COLOR_GRAY, RS_NO_PAYLOAD)
     assert RsNodePool.set_node_facing(mut w.nodes, imp, world_pool.FACE_EAST)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.get(w.storage, imp_key) > 0i64
 }
 
@@ -1293,13 +1293,13 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     match marrow.sim_port_get(sim, k_dst) {
         .Some(v) => assert v.resource_hash == h1 && v.meta_id == 0u32 && v.amount == 1i64,
         .None => assert false,
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 1i32, 64i32, 12i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, h1, 0u32, 1i64, false) == 1i64
     }
 
@@ -1329,7 +1329,7 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     let t: u32 = 0u32
     while t < 8u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
         t += 1u32
     }
     // Only h1 (amount 1) is exported into k_out_c; h2 must remain in storage without merging into h1.
@@ -1341,13 +1341,13 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
 
     // After draining h1, the next exporter pulse emits h2 with its original raw hash.
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 1i32, 64i32, 22i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, h1, 0u32, 1i64, false) == 1i64
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     let t2: u32 = 0u32
     while t2 < 4u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
         t2 += 1u32
     }
     match marrow.sim_port_get(sim, k_out_c) {
@@ -1367,13 +1367,13 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
     resource.ResourceFilter.add_key(mut ef3, folded_key)
     assert RsNodePool.set_exporter_filter(mut w2.nodes, exp_f3, move ef3)
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_insert(0i32, 1i32, 64i32, 20i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, h1, 0u32, 1i64, false) == 1i64
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     let t3: u32 = 0u32
     while t3 < 4u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
         t3 += 1u32
     }
     assert pbt_port_amt(sim, k_f3) == 0i64
@@ -1402,8 +1402,8 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
 
     let sync3: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w3, mut sync3) }
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w3, mut sync3) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w3, mut sync3) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w3, mut sync3) }
     match marrow.sim_port_get(sim, k_if) {
         .Some(v) => assert v.resource_hash == h1 && v.meta_id == 0u32 && v.amount == 1i64,
         .None => assert false,
@@ -1411,11 +1411,11 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
     assert storage.StorageNetwork.get(w3.storage, folded_key) == 1i64
 
     marrow.sim_set_active_mod_slot(sim, SLOT_MEK)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 0i32, 64i32, 32i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM, h1, 0u32, 1i64, false) == 1i64
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w3, mut sync3) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w3, mut sync3) }
     match marrow.sim_port_get(sim, k_if) {
         .Some(v) => assert v.resource_hash == h2 && v.meta_id == 0u32 && v.amount == 1i64,
         .None => assert false,
@@ -1444,7 +1444,7 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
 
     let sync4: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w4, mut sync4) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w4, mut sync4) }
     // h2 was rejected by h1's external storage, routed to disk, and exported cleanly as h2.
     match marrow.sim_port_get(sim, k_ext) {
         .Some(v) => assert v.resource_hash == h1 && v.amount == 2i64,
@@ -1457,13 +1457,13 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
 
     // Drain k_oe, then exporting directly from the external storage preserves h1 (amount 2).
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 1i32, 64i32, 42i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, h2, 0u32, 1i64, false) == 1i64
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     let t4: u32 = 0u32
     while t4 < 4u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w4, mut sync4) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w4, mut sync4) }
         t4 += 1u32
     }
     match marrow.sim_port_get(sim, k_oe) {
@@ -1504,7 +1504,7 @@ test "portbus_bridge_raw_hash_preserved_on_empty_export_interface_and_collisions
 
     let sync5: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w5, mut sync5) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w5, mut sync5) }
     match marrow.sim_port_get(sim, k_iff) {
         .Some(v) => assert v.resource_hash == fh1 && v.meta_id == 19u32 && v.amount == bkt,
         .None => assert false,
@@ -1574,7 +1574,7 @@ test "portbus_bridge_raw_stock_codec_roundtrip_fifo_and_validation" {
 
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert RsPortBusSync.raw_stock_count(sync) == 3u64
     assert storage.StorageNetwork.get(w.storage, item_key) == 5i64
     assert storage.StorageNetwork.get(w.storage, fluid_key) == bkt
@@ -1613,7 +1613,7 @@ test "portbus_bridge_raw_stock_codec_roundtrip_fifo_and_validation" {
     assert marrow.sim_port_register_full(sim, k_df, SLOT_MEK, marrow.PORT_ACCESS_BOTH, 0u64, 0u32, 0i64, 8i64 * bkt, 0u32)
 
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
     match marrow.sim_port_get(sim, k_di) {
         .Some(v) => assert v.resource_hash == h_hi && v.meta_id == 0u32 && v.amount == 2i64,
         .None => assert false,
@@ -1627,13 +1627,13 @@ test "portbus_bridge_raw_stock_codec_roundtrip_fifo_and_validation" {
 
     // Drain h_hi from k_di and step again: remaining h_lo (count 3) exports with its original hash.
     marrow.sim_set_active_mod_slot(sim, SLOT_EIO)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_extract(0i32, 1i32, 64i32, 73i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, h_hi, 0u32, 2i64, false) == 2i64
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     let tick: u32 = 0u32
     while tick < 8u32 {
-        let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
+        let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w2, mut sync2) }
         tick += 1u32
     }
     match marrow.sim_port_get(sim, k_di) {
@@ -1742,7 +1742,7 @@ test "portbus_bridge_raw_stock_codec_roundtrip_fifo_and_validation" {
     let k_max: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 75i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
     assert marrow.sim_port_register_full(sim, k_max, SLOT_EIO, marrow.PORT_ACCESS_BOTH, 0u64, 0u32, 0i64, 64i64, 0u32)
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w_max, mut max_sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w_max, mut max_sync) }
     match marrow.sim_port_get(sim, k_max) {
         .Some(v) => assert v.resource_hash == h_hi && v.meta_id == 0u32 && v.amount == 1i64,
         .None => assert false,
@@ -1788,13 +1788,13 @@ test "a switched off External Storage gives the network nothing and takes nothin
     let sync: RsPortBusSync = RsPortBusSync.new()
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
     assert RsNodePool.set_redstone_mode(mut w.nodes, exp, RedstoneMode.High)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert storage.StorageNetwork.get(w.storage, copper) == 10i64
 
     // The exporter comes on in the same tick the External Storage goes off.
     assert RsNodePool.set_redstone_mode(mut w.nodes, exp, RedstoneMode.Ignore)
     assert RsNodePool.set_redstone_mode(mut w.nodes, ext, RedstoneMode.High)
-    let off: RsPortBusTickStats = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let off: RsPortBusTickStats = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert off.items_exported == 0i64
     assert pbt_port_amt(sim, sink) == 0i64
     assert pbt_port_amt(sim, barrel) == 10i64
@@ -1802,7 +1802,7 @@ test "a switched off External Storage gives the network nothing and takes nothin
 
     assert RsNodePool.set_redstone_mode(mut w.nodes, ext, RedstoneMode.Ignore)
     sync.exp_cooldowns[0u64] = 0u32
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut w, mut sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut w, mut sync) }
     assert pbt_port_amt(sim, sink) == 10i64
     assert pbt_port_amt(sim, barrel) == 0i64
 }
@@ -1843,7 +1843,7 @@ priv fn pbt_ext_rig(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, dom: 
 
 priv fn pbt_rig_step(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, mut rig: PbtExtRig) {
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    let _ = provide { marrow.SimHostV2(sim) } { rs_step_portbus_io(mut rig.w, mut rig.sync) }
+    let _ = provide { marrow.SimHost(sim) } { rs_step_portbus_io(mut rig.w, mut rig.sync) }
 }
 
 priv fn pbt_rig_take(mut rig: PbtExtRig, amount: i64) -> i64 {
@@ -1948,7 +1948,7 @@ priv fn pbt_saved_amount(key: resource.ResourceKey) -> i64 needs {
     marrow.Core,
     marrow.WorldRead,
     marrow.WorldWrite,
-    marrow.DataV2,
+    marrow.Data,
     marrow.Save,
 } {
     assert on_world_save()
@@ -1975,7 +1975,7 @@ priv fn pbt_start_disk_interface() needs {
     marrow.Net,
     marrow.WorldRead,
     marrow.WorldWrite,
-    marrow.DataV2,
+    marrow.Data,
     marrow.Save,
 } {
     let _ = on_server_tick()
@@ -2027,7 +2027,7 @@ test "every hook leaves a world whose save and neighbours together hold what the
         let bits: u64 = if taking { key.bits } else { 0u64 }
         assert marrow.sim_port_register_full(sim, neighbour, SLOT_EIO, marrow.PORT_ACCESS_BOTH, bits, 0u32, held, 64i64, 0u32)
         marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             assert rs_hooks_world_save(seed)
             on_init()
             assert on_world_load()
@@ -2103,7 +2103,7 @@ test "shutting down hands stock left in an Interface to the storage that takes i
     assert RsNodePool.set_node_facing(mut seed.world.nodes, ext, world_pool.FACE_EAST)
 
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_hooks_world_save(seed)
         on_init()
         assert on_world_load()
@@ -2138,7 +2138,7 @@ test "a save holds the stock that lies in an Interface port" {
         assert RsNodePool.set_interface_export_slot(mut seed.world.nodes, iface, 0u64, .Some(resource.stack_new(key, 4i64)))
 
         marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             assert rs_hooks_world_save(seed)
             on_init()
             assert on_world_load()
@@ -2174,11 +2174,11 @@ test "taking Interface stock back keeps its raw identity and leaves External Sto
     pbt_rig_step(sim, mut rig)
 
     marrow.sim_set_active_mod_slot(sim, SLOT_MEK)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 99i32, RS_PORT_ENDPOINT_FACE, marrow.PORT_DOMAIN_ITEM, rig.key.bits, 0u32, 3i64, false) == 3i64
     }
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_take_back_interface_stock(mut rig.w, mut rig.sync)
         assert !rs_settle_ext_storages(mut rig.w, mut rig.sync)
     }
@@ -2191,7 +2191,7 @@ test "taking Interface stock back keeps its raw identity and leaves External Sto
     marrow.sim_set_active_mod_slot(sim, SLOT_MEK)
     assert marrow.sim_port_register_full(sim, port, SLOT_RS2, marrow.PORT_ACCESS_BOTH, raw, 0u32, 1000i64, 1000i64, 0u32)
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_take_back_interface_stock(mut rig.w, mut rig.sync)
     }
     std.test.assert_eq("on disks with raw stock", RsWorld.total_disk_amount(rig.w), 1000i64)
@@ -2222,7 +2222,7 @@ test "a network made only of External Storages keeps staged Interface stock and 
     assert RsNodePool.set_interface_export_slot(mut seed.world.nodes, iface, 0u64, .Some(resource.stack_new(key, 4i64)))
 
     marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_hooks_world_save(seed)
         on_init()
         assert on_world_load()
@@ -2276,7 +2276,7 @@ test "a deposit that fits nowhere waits only until the network has room for it" 
         pbt_rig_step(sim, mut rig)
 
         // The disk is full, and the neighbour holds one resource at a time.
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             assert storage.StorageNetwork.insert(mut rig.w.storage, gear, 30i64, false) == 30i64
             assert rs_settle_ext_storages(mut rig.w, mut rig.sync)
             assert storage.StorageNetwork.insert(mut rig.w.storage, bolt, 5i64, false) == 5i64
@@ -2294,7 +2294,7 @@ test "a deposit that fits nowhere waits only until the network has room for it" 
         assert storage.StorageNetwork.extract(mut rig.w.storage, filler, 4i64, true, false) == 4i64
         pbt_rig_step(sim, mut rig)
         std.test.assert_eq("gears on the disk, domain $dom", storage.StorageNetwork.get(rig.w.storage, gear), 4i64)
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             assert marrow.WorldWrite.port_extract(0i32, 1i32, 64i32, 95i32, mesh.FACE_WEST, dom, rig.key.bits, 0u32, 10i64, false) == 10i64
         }
         pbt_rig_step(sim, mut rig)
@@ -2353,7 +2353,7 @@ test "a settle looks at the mounts only after the network stored or gave out som
 
     // A record no hook can produce: whoever looks at the mount now sees a debt of 1.
     rig.sync.ext_states[0u64].item_amt = 11i64
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !rs_settle_ext_storages(mut rig.w, mut rig.sync)
         std.test.assert_eq("nothing happened", pbt_port_amt(sim, rig.neighbour), 10i64)
         assert storage.StorageNetwork.insert(mut rig.w.storage, pbt_item(80u32), 1i64, false) == 1i64
@@ -2385,7 +2385,7 @@ test "a network too full to count its stock still settles every withdrawal" {
     pbt_rig_step(sim, mut rig)
     std.test.assert_eq("mounts", rig.sync.bound_ext_count, 2u32)
     assert pbt_rig_take(mut rig, 4i64) == 4i64
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_settle_ext_storages(mut rig.w, mut rig.sync)
     }
     let left: i64 = min_i64(pbt_port_amt(sim, rig.neighbour), pbt_port_amt(sim, twin))

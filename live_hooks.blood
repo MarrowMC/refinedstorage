@@ -314,10 +314,10 @@ pub struct RsDeviceBinding {
     pub wireless: bool
 }
 
-/// Result returned by `render_active_rs_screen_sdk` for a single `marrow.UiV2` frame.
+/// Result returned by `render_active_rs_screen_sdk` for a single `marrow.Ui` frame.
 @derive(Copy)
 pub struct RsActiveSdkRenderResult {
-    /// `true` when a screen was open and emitted onto `marrow.UiV2`.
+    /// `true` when a screen was open and emitted onto `marrow.Ui`.
     pub rendered: bool
     /// `true` when any interactive control, text input, scrollbar, or slot changed this frame.
     pub changed: bool
@@ -4889,7 +4889,7 @@ pub fn render_rs_active_screen(mut st: RsLiveState, mut ctx: ui.UiContext) {
         .Security => rlh_render_security(mut st, mut ctx, th),
         .DiskInterface => rlh_render_disk_interface(mut st, mut ctx, th),
         .StorageMonitor => rlh_render_storage_monitor(mut st, mut ctx, th),
-        // The 10 device screens in `device_screens.blood` target `marrow.UiV2` exclusively;
+        // The 10 device screens in `device_screens.blood` target `marrow.Ui` exclusively;
         // call `render_active_rs_screen_sdk` to render all 20 screens.
         _ => {},
     }
@@ -5115,21 +5115,21 @@ priv fn rlh_safe_viewport_dim(v: f32, fallback: i32) -> i32 {
     }
 }
 
-priv fn rlh_sdk_panel_rect(pw: u16, ph: u16) -> marrow.Rect needs { marrow.UiV2 } {
-    let (vw_f, vh_f): (f32, f32) = marrow.UiV2.viewport()
+priv fn rlh_sdk_panel_rect(pw: u16, ph: u16) -> marrow.Rect needs { marrow.Ui } {
+    let (vw_f, vh_f): (f32, f32) = marrow.Ui.viewport()
     let vw: i32 = rlh_safe_viewport_dim(vw_f, 640i32)
     let vh: i32 = rlh_safe_viewport_dim(vh_f, 360i32)
     let (ox, oy): (i32, i32) = theme.center_panel_px(vw, vh, pw, ph)
     marrow.rect(ox.to_f32(), oy.to_f32(), pw.to_f32(), ph.to_f32())
 }
 
-/// Renders the currently open Refined Storage screen directly onto \`marrow.UiV2\`, dispatching
+/// Renders the currently open Refined Storage screen directly onto \`marrow.Ui\`, dispatching
 /// all 20 interactive RS2 screens (10 core screens via \`render_rs_screen_sdk\` in \`gui.blood\`
 /// and 10 device screens via \`device_screens.blood\`).
 ///
-/// Emits zero \`marrow.UiV2\` calls and returns \`rendered = false\` when \`st.active_screen == .None\`.
+/// Emits zero \`marrow.Ui\` calls and returns \`rendered = false\` when \`st.active_screen == .None\`.
 /// Every emitted surface uses \`radius_px == 0\` snapped to integer logical pixels.
-pub fn render_active_rs_screen_sdk(mut st: RsLiveState) -> RsActiveSdkRenderResult needs { marrow.UiV2 } {
+pub fn render_active_rs_screen_sdk(mut st: RsLiveState) -> RsActiveSdkRenderResult needs { marrow.Ui } {
     if st.active_screen == RsActiveScreen.None {
         return RsActiveSdkRenderResult {
             rendered: false

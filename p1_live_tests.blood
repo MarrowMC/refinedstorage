@@ -345,7 +345,7 @@ test "the pattern grid clears and encodes, buckets fill and drain, and the searc
     assert st.grid.query == "osmium"
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_sync_jei_search_cfg(mut st, true)
         assert marrow.Save.cfg_get(RS_CFG_JEI_SEARCH, "") == "osmium"
         marrow.Save.cfg_set(RS_CFG_JEI_SEARCH, "lava")
@@ -395,7 +395,7 @@ test "recipe transfer and ghost slot packets are applied only for a matching scr
     let _: u32 = craft.RecipeIndex.add_recipe(mut st.world.recipes, 12u32, craft.RecipeKind.Processing, 0u32, 20u32, 100i64, 0i16, in_water, out_h2, "electrolyze")
     craft.RecipeIndex.build(mut st.world.recipes)
 
-    // 1. PatternGrid: Stonecutter auto-tab + Fluid->Chemical processing via SimHostV2 Net channel.
+    // 1. PatternGrid: Stonecutter auto-tab + Fluid->Chemical processing via SimHost Net channel.
     assert rs_handle_block_place(mut st, 0i32, 2i32, 64i32, 0i32, RS_PATTERN_GRID, RS_COLOR_LIGHT_BLUE)
     assert rs_handle_block_interact(mut st, 0i32, 2i32, 64i32, 0i32).is_some()
     let pg_rev: u32 = match st.active_core_binding {
@@ -419,7 +419,7 @@ test "recipe transfer and ghost slot packets are applied only for a matching scr
     )
     let p1_bytes: Vec<u8> = net.BitWriter.finish(move w1)
     marrow.sim_push_packet(sim, marrow.channel_hash(RS_CHANNEL_RECIPE_TRANSFER), st.local_session_player_id.to_u32(), p1_bytes.view_of())
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_drain_jei_c2s_channels(mut st, 0i32, 2.5f64, 64.5f64, 0.5f64) == 1u32
     }
     assert st.last_jei_transfer_status == .Some(net.JeiTransferStatus.Ok)
@@ -531,7 +531,7 @@ test "recipe transfer and ghost slot packets are applied only for a matching scr
     )
     assert r_stale.status == .StaleRevision
 
-    // 3. GhostSetC2s on Importer (fluid) & ExternalStorage (item) via SimHostV2 Net channel.
+    // 3. GhostSetC2s on Importer (fluid) & ExternalStorage (item) via SimHost Net channel.
     assert rs_handle_block_place(mut st, 0i32, 4i32, 64i32, 0i32, RS_IMPORTER, RS_COLOR_GRAY)
     assert rs_handle_block_interact(mut st, 0i32, 4i32, 64i32, 0i32).is_some()
     let imp_rev: u32 = match st.active_core_binding { .Some(b) => b.session.screen_rev, .None => 0u32 }
@@ -552,7 +552,7 @@ test "recipe transfer and ghost slot packets are applied only for a matching scr
     }).is_ok()
     let gb: Vec<u8> = net.BitWriter.finish(move wg)
     marrow.sim_push_packet(sim, marrow.channel_hash(RS_CHANNEL_GHOST_SET), st.local_session_player_id.to_u32(), gb.view_of())
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_drain_jei_c2s_channels(mut st, 0i32, 4.5f64, 64.5f64, 0.5f64) == 1u32
     }
     assert st.world.nodes.imp_filter[0u64].keys.len() == 1u64

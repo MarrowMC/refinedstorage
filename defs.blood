@@ -95,7 +95,7 @@ pub const RS_PROP_STATE: str = "state"
 /// 16 `block/disk_interface/<color>`, and 16 dyed `item/*disk_interface`), 7 empty
 /// particle-only bus-head block models (`importer`, `exporter`, `external_storage`,
 /// `constructor/{active,inactive}`, `destructor/{active,inactive}`) so vanilla chunk
-/// meshes do not emit stray unoriented/duplicate nozzle plates alongside `GpuV2`,
+/// meshes do not emit stray unoriented/duplicate nozzle plates alongside `Gpu`,
 /// plus 17 4-way horizontal `direction` blockstates (`disk_drive` and the 16 dyed
 /// `disk_interface` blocks, replacing upstream single-variant custom-loader blockstates).
 pub const RS_FALLBACK_ASSET_COUNT: u32 = 146u32
@@ -1623,7 +1623,7 @@ priv fn rd_add_marrow_fallback_models(mut clot: pack.ClotBuilder) {
         "assets/refinedstorage/models/marrow_fallback/block/creative_portable_grid.json",
         "{\"parent\":\"refinedstorage:block/portable_grid/active\"}",
     )
-    // Bus-part directional heads are rendered dynamically by `GpuV2` (`rs_emit_cable_node_v32`).
+    // Bus-part directional heads are rendered dynamically by `Gpu` (`rs_emit_cable_node_v32`).
     // Keep vanilla multipart cable cores and item models intact while replacing the 7 static
     // head block models (denied in `import.bcfg`) with particle-only empty geometry so no
     // stray default-north nozzle plate or duplicate overlapping head is baked into chunks.

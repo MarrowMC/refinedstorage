@@ -2888,7 +2888,7 @@ test "rs_empty_world_save_migrates_untracked_rssf_and_guards_failures" {
     defer marrow.sim_close(move sim1)
     let fcfg1: std.sync.Shared<std.sync.Mutex<RlhFaultSaveCfg>> = rlh_t_v38_fault_cfg_new()
     defer std.sync.Shared.release_mutex(move fcfg1)
-    provide { marrow.SimHostV2(sim1) } {
+    provide { marrow.SimHost(sim1) } {
         provide { marrow.Save = RlhFaultSave(sim1, fcfg1) } {
             reset_rs_live_state()
             assert marrow.Save.save_blob(RS_SAVE_KEY_EXT_SHORTFALLS, legacy.view_of())
@@ -2914,7 +2914,7 @@ test "rs_empty_world_save_migrates_untracked_rssf_and_guards_failures" {
     defer marrow.sim_close(move sim2)
     let fcfg2: std.sync.Shared<std.sync.Mutex<RlhFaultSaveCfg>> = rlh_t_v38_fault_cfg_new()
     defer std.sync.Shared.release_mutex(move fcfg2)
-    provide { marrow.SimHostV2(sim2) } {
+    provide { marrow.SimHost(sim2) } {
         provide { marrow.Save = RlhFaultSave(sim2, fcfg2) } {
             reset_rs_live_state()
             assert marrow.Save.save_blob(RS_SAVE_KEY_EXT_SHORTFALLS, legacy.view_of())
@@ -2944,7 +2944,7 @@ test "rs_empty_world_save_migrates_untracked_rssf_and_guards_failures" {
     defer marrow.sim_close(move sim3)
     let fcfg3: std.sync.Shared<std.sync.Mutex<RlhFaultSaveCfg>> = rlh_t_v38_fault_cfg_new()
     defer std.sync.Shared.release_mutex(move fcfg3)
-    provide { marrow.SimHostV2(sim3) } {
+    provide { marrow.SimHost(sim3) } {
         provide { marrow.Save = RlhFaultSave(sim3, fcfg3) } {
             reset_rs_live_state()
             assert marrow.Save.save_blob(RS_SAVE_KEY_EXT_SHORTFALLS, legacy.view_of())
@@ -2986,7 +2986,7 @@ test "rs_empty_world_save_migrates_untracked_rssf_and_guards_failures" {
     defer marrow.sim_close(move sim4)
     let _p4 = marrow.sim_add_player(sim4, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 65.0f64, z: 0.5f64 })
     let h_ctrl: u64 = rs_canonical_block_key(RS_CONTROLLER, RS_COLOR_DEFAULT_NETWORK).id_hash
-    provide { marrow.SimHostV2(sim4) } {
+    provide { marrow.SimHost(sim4) } {
         reset_rs_live_state()
         assert marrow.Save.save_blob(RS_SAVE_KEY_EXT_SHORTFALLS, legacy.view_of())
         marrow.sim_set_event_context(sim4, rlh_t_v28_ev(20u16, 0i32, 1i32, 64i32, 1i32, 0u32, 1u32, h_ctrl, 0u64, 0u32))
@@ -3015,7 +3015,7 @@ test "a legacy shortfall blob is refused when merging it would outgrow the 16 Mi
     let long_text: Vec<u8> = Vec.filled<u8>(spare - 39u64 - 8u64, 0x61u8)
     GridView.set_query(mut full.grid, std.text.from_utf8_slice(long_text.view_of())?)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         reset_rs_live_state()
         assert rs_hooks_world_save(full)
         assert marrow.Save.save_blob(RS_SAVE_KEY_EXT_SHORTFALLS, rat_encode_rssf([(rat_ik(2u32).bits, 2i64)]).view_of())

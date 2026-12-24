@@ -102,7 +102,7 @@ pub fn RsModState.new() -> RsModState {
 }
 
 /// Advances the server-side network by one tick and broadcasts `RsSyncMsg` every 20 ticks.
-pub fn rs_step_server_tick(mut st: RsModState) needs { marrow.Host } {
+pub fn rs_step_server_tick(mut st: RsModState) needs { marrow.Net } {
     st.world.tick += 1u64
     let active: bool = RsWorld.step_controller_energy(mut st.world)
     if active {
@@ -116,7 +116,8 @@ pub fn rs_step_server_tick(mut st: RsModState) needs { marrow.Host } {
             status_word: pack_sync_status(st.world.network_active, RsWorld.running_task_count(st.world))
         }
         if encode_sync_msg(msg, mut st.pkt_buf) {
-            let _: bool = marrow.Host.send_all(
+            let _: bool = marrow.Net.send_player(
+                0xFFFF_FFFFu32,
                 marrow.channel_hash(RS_CHANNEL_SYNC),
                 st.pkt_buf[0u64..RS_SYNC_MSG_BYTES],
             )
@@ -125,10 +126,10 @@ pub fn rs_step_server_tick(mut st: RsModState) needs { marrow.Host } {
 }
 
 /// Drains queued S2C `RsSyncMsg` packets into `st.last_sync`.
-pub fn rs_step_client_tick(mut st: RsModState) needs { marrow.Host } {
+pub fn rs_step_client_tick(mut st: RsModState) needs { marrow.Net } {
     let ch: u64 = marrow.channel_hash(RS_CHANNEL_SYNC)
     loop {
-        match marrow.Host.recv(ch, mut st.pkt_buf) {
+        match marrow.Net.recv(ch, mut st.pkt_buf) {
             .Some((_sender, payload_len)) => {
                 if payload_len.to_u64() == RS_SYNC_MSG_BYTES {
                     if decode_sync_msg(st.pkt_buf[0u64..RS_SYNC_MSG_BYTES]) is .Some(msg) {

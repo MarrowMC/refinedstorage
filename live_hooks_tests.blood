@@ -998,7 +998,7 @@ priv fn rlh_t_render_sdk_one_theme(mut st: RsLiveState, dark: bool, expected_ful
     assert ew > 0u16 && eh > 0u16
     st.dark = dark
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
-    let res: RsActiveSdkRenderResult = provide { marrow.SimHostV2(sim) } {
+    let res: RsActiveSdkRenderResult = provide { marrow.SimHost(sim) } {
         render_active_rs_screen_sdk(mut st)
     }
     let sharp: bool = rlh_t_sim_check_sharp_v2(sim, res.panel_rect)
@@ -1071,10 +1071,10 @@ test "every screen has its own id that maps back to it, and no screen draws whil
     assert rs_active_container_slot_count(st) == 0u64
     assert rs_active_sync_schema_hash(st) == 0u64
 
-    // Closed screen emits zero surfaces on SimHostV2.
+    // Closed screen emits zero surfaces on SimHost.
     let sim0: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
     defer marrow.sim_close(move sim0)
-    provide { marrow.SimHostV2(sim0) } {
+    provide { marrow.SimHost(sim0) } {
         let r0: RsActiveSdkRenderResult = render_active_rs_screen_sdk(mut st)
         assert !r0.rendered && r0.screen_id == 0u32
     }
@@ -1256,7 +1256,7 @@ test "every screen opens in reach only, accepts one click per revision and close
         assert sess.dim == 0i32 && sess.bx == bx && sess.by == by && sess.bz == bz
         assert sess.schema_hash == RS_SCREEN_SCHEMA_BLOCK
 
-        // Render via SimHostV2 in both Light and Dark themes (radius_px == 0, integer-snapped).
+        // Render via SimHost in both Light and Dark themes (radius_px == 0, integer-snapped).
         rlh_t_render_sdk_both_themes(mut st, want_full_ids[i])
 
         // Second watcher joins the same block.
@@ -1403,7 +1403,7 @@ test "item actions reach the handler of the held tool, card or terminal" {
     })
 
     // Seed world via 0-arg SDK v2 entrypoints.
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
         assert !on_hud_2d()
@@ -1638,7 +1638,7 @@ test "rs_hot_box_caches_ram_and_flushes_on_save_and_shutdown" {
     let sim_b: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
     defer marrow.sim_close(move sim_b)
 
-    provide { marrow.SimHostV2(sim_a) } {
+    provide { marrow.SimHost(sim_a) } {
         assert !rs_live_state_snapshot().present
         on_init()
         let s0: RsLiveSnapshot = rs_live_state_snapshot()
@@ -1669,7 +1669,7 @@ test "rs_hot_box_caches_ram_and_flushes_on_save_and_shutdown" {
         assert on_server_tick() == 3u64
     }
 
-    provide { marrow.SimHostV2(sim_b) } {
+    provide { marrow.SimHost(sim_b) } {
         assert !rs_live_state_snapshot().present
         on_init()
         assert on_world_save()
@@ -1679,7 +1679,7 @@ test "rs_hot_box_caches_ram_and_flushes_on_save_and_shutdown" {
         assert !rs_live_state_snapshot().present
     }
 
-    provide { marrow.SimHostV2(sim_a) } {
+    provide { marrow.SimHost(sim_a) } {
         assert rs_live_state_snapshot().world_tick == 3u64
         // on_shutdown flushes dirty tick 3 and drops the shared box.
         on_shutdown()
@@ -1798,7 +1798,7 @@ test "rs_live_hooks_crafter_6mode_acm_clicks_portable_refcount_and_color_masks" 
     // Saving an unmodified active PortableGrid via rhk_save_active_handheld_if_portable keeps refcount == 1.
     let sim_pg: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim_pg)
-    provide { marrow.SimHostV2(sim_pg) } {
+    provide { marrow.SimHost(sim_pg) } {
         let live_box: RhkLiveBox = RhkLiveBox {
             tag: RHK_LIVE_BOX_TAG
             generation: 1u64
@@ -1959,7 +1959,7 @@ test "rs_handle_jei_transfer_bytes_rejects_trailing_bytes" {
     let ch: u64 = marrow.channel_hash(RS_CHANNEL_RECIPE_TRANSFER)
     marrow.sim_push_packet(sim, ch, pid.to_u32(), v1_pad_zero)
     marrow.sim_push_packet(sim, ch, pid.to_u32(), v2_pad_1)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_drain_jei_c2s_channels(mut st, 0i32, 2.5f64, 64.5f64, 0.5f64) == 0u32
     }
     assert st.last_jei_transfer_status is .None
@@ -2045,7 +2045,7 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         last_synced_carried: storage.SlotStack.empty()
     }
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         // Item moved to slot 20 (outside hotbar 0..9): slot write fails.
         assert marrow.WorldWrite.set_player_slot(1u32, 20u16, marrow.StackHandle {
             key: pg_key_old
@@ -2097,7 +2097,7 @@ test "a failed portable grid slot write keeps the old component, and relay faces
     let sim2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim2)
     let _peid2 = marrow.sim_add_player(sim2, 1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
-    provide { marrow.SimHostV2(sim2) } {
+    provide { marrow.SimHost(sim2) } {
         reset_rs_live_state()
         let seed_st: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed_st, 0i32, 2i32, 64i32, 2i32, RS_CONTROLLER, RS_COLOR_GRAY)
@@ -2220,14 +2220,14 @@ test "a failed portable grid slot write keeps the old component, and relay faces
     let gsim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move gsim)
     marrow.sim_push_packet(gsim, ch_ghost, gpid.to_u32(), gpad.view_of())
-    provide { marrow.SimHostV2(gsim) } {
+    provide { marrow.SimHost(gsim) } {
         assert rs_drain_jei_c2s_channels(mut gst, 0i32, 0.5f64, 64.5f64, 0.5f64) == 0u32
     }
     // Also verify on_net_c2s rejects the trailing-byte GhostSetC2s packet, while exact-length works.
     let gsim2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move gsim2)
     let _gpeid = marrow.sim_add_player(gsim2, gpid.to_u32(), 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 })
-    provide { marrow.SimHostV2(gsim2) } {
+    provide { marrow.SimHost(gsim2) } {
         reset_rs_live_state()
         assert rs_hooks_world_save(gst)
         assert on_world_load()
@@ -2236,7 +2236,7 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         on_shutdown()
     }
     marrow.sim_push_packet(gsim, ch_ghost, gpid.to_u32(), gbytes.view_of())
-    provide { marrow.SimHostV2(gsim) } {
+    provide { marrow.SimHost(gsim) } {
         assert rs_drain_jei_c2s_channels(mut gst, 0i32, 0.5f64, 64.5f64, 0.5f64) == 1u32
     }
 }
@@ -2251,7 +2251,7 @@ test "a portable grid is saved into the exact slot it was opened from" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let _peid = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         reset_rs_live_state()
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 2i32, 64i32, 2i32, RS_CONTROLLER, RS_COLOR_GRAY)
@@ -2346,7 +2346,7 @@ test "a portable grid is saved into the exact slot it was opened from" {
     lb.active_handheld_is_portable = true
     lb.active_handheld_slot = 4u16
     lb.state.portable_grid_state.energy = 420i64
-    provide { marrow.SimHostV2(sim2) } {
+    provide { marrow.SimHost(sim2) } {
         assert marrow.WorldWrite.set_player_slot(1u32, 0u16, marrow.StackHandle {
             key: pg_blank_key
             amount: 1i64
@@ -2475,7 +2475,7 @@ test "every External Storage withdrawal is either debited from the chest or repo
     //    even when box_val.dirty starts false and an earlier world blob already exists.
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         reset_rs_live_state()
         let (seed3, _): (RsLiveState, u32) = rlh_t_v28_ext_world(iron, 7i64)
         assert rs_hooks_world_save(seed3)
@@ -2638,7 +2638,7 @@ test "interacting opens a screen only for Refined Storage blocks in reach" {
     let h_pg: u64 = rs_canonical_block_key(RS_PATTERN_GRID, RS_COLOR_DEFAULT_NETWORK).id_hash
     let h_vanilla: u64 = content.canonical_item_hash("minecraft", "chest")
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         reset_rs_live_state()
         on_init()
 
@@ -2654,7 +2654,7 @@ test "interacting opens a screen only for Refined Storage blocks in reach" {
         assert !on_block_interact()
         assert rs_live_state_snapshot().node_count == 0u32
 
-        // In-reach refinedstorage:grid hydrates and opens RS_SCREEN_GRID (1) with UiV2 draw calls.
+        // In-reach refinedstorage:grid hydrates and opens RS_SCREEN_GRID (1) with Ui draw calls.
         marrow.sim_set_camera_pose(sim, rlh_t_v28_cam(0i32, 0.5f64, 65.0f64, 1.5f64))
         marrow.sim_set_event_context(sim, rlh_t_v28_ev(22u16, 0i32, 0i32, 64i32, 0i32, 0u32, pid, h_grid, 0u64, 0u32))
         assert on_block_interact()
@@ -2815,7 +2815,7 @@ test "a hidden HUD draws nothing, and an ambiguous Network Card slot is refused"
     let _peid = marrow.sim_add_player(sim, pid, 0i32, marrow.Vec3d { x: 0.5f64, y: 65.0f64, z: 1.5f64 })
     let h_grid: u64 = rs_canonical_block_key(RS_GRID, RS_COLOR_DEFAULT_NETWORK).id_hash
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         reset_rs_live_state()
         on_init()
         marrow.sim_set_camera_pose(sim, rlh_t_v28_cam(0i32, 0.5f64, 65.0f64, 1.5f64))
@@ -2868,7 +2868,7 @@ test "a hidden HUD draws nothing, and an ambiguous Network Card slot is refused"
     let nc_ck: content.CanonicalKey = rs_canonical_item_key(RS_NETWORK_CARD)
     let nc_hash: u64 = nc_ck.id_hash
 
-    provide { marrow.SimHostV2(sim2) } {
+    provide { marrow.SimHost(sim2) } {
         reset_rs_live_state()
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 2i32, 64i32, 0i32, RS_NETWORK_RECEIVER, RS_COLOR_DEFAULT_NETWORK)
@@ -3164,7 +3164,7 @@ test "a failed world load leaves the save untouched and is retried" {
     }
     let wkey: u64 = rhk_world_blob_key()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { marrow.Save = RlhFaultSave(sim, fcfg) } {
             reset_rs_live_state()
             assert rs_hooks_world_save(seed)
@@ -3248,7 +3248,7 @@ test "shortfalls survive failed saves and move from the legacy blob exactly once
     defer std.sync.Shared.release_mutex(move fcfg)
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 265u32, 0u32)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { marrow.Save = RlhFaultSave(sim, fcfg) } {
             // A. New saves persist shortfalls atomically in world envelope tag 24 with zero RSSF writes.
             reset_rs_live_state()
@@ -3335,7 +3335,7 @@ test "shortfalls survive failed saves and move from the legacy blob exactly once
             defer std.sync.Shared.release_mutex(move fcfg_c2)
             rlh_t_v47_seed_blob(sim_c2, wkey, wblob_c.view_of())
             rlh_t_v47_seed_blob(sim_c2, RS_SAVE_KEY_EXT_SHORTFALLS, rblob_c.view_of())
-            provide { marrow.SimHostV2(sim_c2) } {
+            provide { marrow.SimHost(sim_c2) } {
                 provide { marrow.Save = RlhFaultSave(sim_c2, fcfg_c2) } {
                     assert on_world_load()
                     assert rs_live_state_snapshot().dirty
@@ -3375,7 +3375,7 @@ test "shortfalls survive failed saves and move from the legacy blob exactly once
             defer std.sync.Shared.release_mutex(move fcfg_d2)
             rlh_t_v47_seed_blob(sim_d2, wkey, wblob_d.view_of())
             rlh_t_v47_seed_blob(sim_d2, RS_SAVE_KEY_EXT_SHORTFALLS, rblob_d.view_of())
-            provide { marrow.SimHostV2(sim_d2) } {
+            provide { marrow.SimHost(sim_d2) } {
                 provide { marrow.Save = RlhFaultSave(sim_d2, fcfg_d2) } {
                     assert on_world_load()
                     assert rs_live_state_snapshot().dirty
@@ -3413,7 +3413,7 @@ test "shortfalls survive failed saves and move from the legacy blob exactly once
             defer std.sync.Shared.release_mutex(move fcfg_e2)
             rlh_t_v47_seed_blob(sim_e2, wkey, wblob_e.view_of())
             rlh_t_v47_seed_blob(sim_e2, RS_SAVE_KEY_EXT_SHORTFALLS, rblob_e.view_of())
-            provide { marrow.SimHostV2(sim_e2) } {
+            provide { marrow.SimHost(sim_e2) } {
                 provide { marrow.Save = RlhFaultSave(sim_e2, fcfg_e2) } {
                     assert on_world_load()
                     assert rs_live_state_snapshot().dirty
@@ -3467,7 +3467,7 @@ test "thousands of shortfalls survive save and load, and invalid ones block the 
     let count: u64 = RS_MAX_PENDING_DELTAS + 1u64
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 265u32, 0u32)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { marrow.Save = RlhFaultSave(sim, fcfg) } {
             // 1. Tag 24 bag with 4,097 distinct positive entries round-trips across on_world_save without truncation.
             reset_rs_live_state()
@@ -3622,7 +3622,7 @@ test "a failed handheld write keeps the portable grid open with its contents" {
     let wg_hash: u64 = wg_ck.id_hash
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, 265u32, 0u32)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         reset_rs_live_state()
         let seed: RsLiveState = RsLiveState.new()
         let _: u32 = RsNodePool.add_controller(mut seed.world.nodes, 0i32, 0i32, 64i32, 0i32, RS_COLOR_LIGHT_BLUE, 10_000i64, 10_000i64)
@@ -4278,7 +4278,7 @@ test "rs_bmod_save_layer_transport_error_preserves_world_save" {
         granted_caps: 0u64
     }
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { marrow.VtableInvoker = RlhBmodSaveFaultInvoker(sim, fstate) } {
             provide { marrow.Save = marrow.BmodSaveLayer(ctx_save) } {
                 reset_rs_live_state()
@@ -4441,7 +4441,7 @@ test "breaking a machine drops its data and disks, and nothing in creative mode"
     let base_sc: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_SECURITY_CARD), 0u32).bits
     let base_sec: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_SECURITY_MANAGER, RS_COLOR_LIGHT_BLUE), 0u32).bits
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CONTROLLER, RS_COLOR_LIGHT_BLUE)
         let .Some(cnid) = rs_find_node_at(seed.world.nodes, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
@@ -4619,7 +4619,7 @@ test "each of the six keybinds fires once per press" {
     let _peid: ai.EntityId = marrow.sim_add_player(sim, pid, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 })
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
         assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
@@ -4805,7 +4805,7 @@ test "items the pack does not know keep their raw hash from player slot to stora
     let raw_nibble1: u64 = 0x1234_5678_9ABC_DEF0u64
     let raw_nibble0: u64 = 0x0234_5678_1122_3344u64
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
         assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
@@ -4949,19 +4949,19 @@ priv layer RlhTestFaultyWorldWrite(
     fault: std.sync.Shared<std.sync.Mutex<RlhTestDropFault>>,
 ): marrow.WorldWrite {
     fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
     }
     fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
     }
     fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
     }
     fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
     }
     fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
     }
     fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
         let sent_now: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(s, |mut st: marrow.SimState| -> u32 {
@@ -4975,7 +4975,7 @@ priv layer RlhTestFaultyWorldWrite(
         if deny {
             return false
         }
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.set_player_slot(player_id, slot, stack) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_player_slot(player_id, slot, stack) }
     }
     fn set_carried(player_id: u32, stack: marrow.StackHandle) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<RlhTestDropFault, bool>(fault, |mut f: RlhTestDropFault| -> bool {
@@ -4985,7 +4985,7 @@ priv layer RlhTestFaultyWorldWrite(
         if deny {
             return false
         }
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.set_carried(player_id, stack) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_carried(player_id, stack) }
     }
     fn drop_item(dim: i32, pos: marrow.Vec3d, stack: resource.ResourceStack) -> ai.EntityId {
         let deny: bool = std.sync.Shared.with_mutex<RlhTestDropFault, bool>(fault, |mut f: RlhTestDropFault| -> bool {
@@ -4994,7 +4994,7 @@ priv layer RlhTestFaultyWorldWrite(
         if deny {
             return ai.ENTITY_NULL
         }
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
     }
     fn storage_transfer(
         dim: i32,
@@ -5006,39 +5006,39 @@ priv layer RlhTestFaultyWorldWrite(
         signed_delta: i64,
         simulate: bool,
     ) -> marrow.TransferResult {
-        provide { marrow.SimHostV2(s) } {
+        provide { marrow.SimHost(s) } {
             marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, simulate)
         }
     }
     fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
     }
     fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
     }
     fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, access: u8, capacity: i64) -> bool {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
     }
     fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8) -> bool {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
     }
     fn port_insert(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, resource_hash: u64, meta_id: u32, amount: i64, simulate: bool) -> i64 {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
     }
     fn port_extract(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, resource_hash: u64, meta_id: u32, max_amount: i64, simulate: bool) -> i64 {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
     }
     fn port_transfer(src_dim: i32, sx: i32, sy: i32, sz: i32, sface: u8, dst_dim: i32, dx: i32, dy: i32, dz: i32, dface: u8, domain: u8, resource_hash: u64, meta_id: u32, max_amount: i64) -> i64 {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
     }
     fn player_effect(player_entity_id: u64, effect_hash: u64, duration_ticks: i32, amplifier: u8, ambient: bool, show_particles: bool) -> bool {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
     }
     fn port_sync_state(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, resource_hash: u64, meta_id: u32, amount: i64) -> bool {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
     }
     fn close_screen() -> bool {
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.close_screen() }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID) }
     }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<RlhTestDropFault, bool>(fault, |mut f: RlhTestDropFault| -> bool {
@@ -5048,7 +5048,7 @@ priv layer RlhTestFaultyWorldWrite(
         if deny {
             return false
         }
-        provide { marrow.SimHostV2(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
     }
 }
 
@@ -5106,7 +5106,7 @@ test "rs_storage_block_reused_position_preserves_distinct_disks_and_rejects_conf
     let base_sb1k: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8), 0u32).bits
     let base_d1k: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_ITEM_DISK_1K), 0u32).bits
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
         assert rs_hooks_world_save(seed)
@@ -5258,7 +5258,7 @@ test "rs_failed_disk_drops_persist_until_delivered_and_mcp1_full_guards_break" {
     let base_d64k: u64 = rs_canonical_to_resource_key(rs_canonical_item_key(RS_ITEM_DISK_64K), 0u32).bits
     let base_drive: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_DISK_DRIVE, 0u8), 0u32).bits
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
@@ -5344,7 +5344,7 @@ test "rs_block_place_keeps_block_state_independent_of_item_component_meta" {
     let h_sb1k: u64 = rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8).id_hash
     let base_sb1k: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8), 0u32).bits
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
         assert storage.StorageNetwork.insert(mut seed.world.storage, iron, 41i64, false) == 41i64
@@ -5449,7 +5449,7 @@ test "rs_raw_item_hash_outside_mcnt_persists_across_reload_and_blocks_unresolved
     let .Some(folded_bits) = content.canonical_to_resource_key_bits(raw_ck, 0u32) else { assert false; return }
     assert folded_bits != raw_hash
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
         assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
@@ -5626,7 +5626,7 @@ test "rs_legacy_hook_mtlv_tags_21_22_23_migrate_to_25_26_27" {
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
     let h_sb1k: u64 = rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8).id_hash
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         // 1. Fresh Storage Block save with no crafter rows: legacy 8-byte tag 21 loads and rewrites to tag 25.
         on_init()
         marrow.sim_set_event_context(sim, rlh_t_v28_ev(20u16, 0i32, 1i32, 64i32, 0i32, 0u32, 1u32, h_sb1k, 0u64, 0u32))
@@ -5823,7 +5823,7 @@ test "rs_grid_withdraw_preserves_opaque_colliding_player_slot" {
         0u32,
     ) else { assert false; return }
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
         assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
@@ -5936,7 +5936,7 @@ test "rs_storage_block_committed_break_defers_drop_and_restores_via_mcp1" {
     let h_sb1k: u64 = rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8).id_hash
     let base_sb1k: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8), 0u32).bits
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
@@ -6171,7 +6171,7 @@ test "rs_legacy_component_ids_remap_to_blood_range_on_load" {
     let disk_base: u64 = rs_canonical_to_resource_key(disk_ck, 0u32).bits
     let pat_key_old: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_PATTERN, 2u32)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
@@ -6385,7 +6385,7 @@ test "rs_host_safe_custom_data_nbt_round_trips_and_decodes_on_import" {
     let base_sb1k: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_ITEM_STORAGE_BLOCK_1K, 0u8), 0u32).bits
     let base_ctrl: u64 = rs_canonical_to_resource_key(rs_canonical_block_item_key(RS_CONTROLLER, RS_COLOR_LIGHT_BLUE), 0u32).bits
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
         assert storage.StorageNetwork.insert(mut seed.world.storage, iron, 19i64, false) == 19i64
@@ -6537,7 +6537,7 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
     }
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
@@ -6689,7 +6689,7 @@ test "rs_net_c2s_action_syncs_per_sender_inventory_and_rejects_missing_player" {
     let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
     let grid_sid: u16 = RS_SCREEN_GRID.to_u16()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
@@ -6851,7 +6851,7 @@ test "rs_failed_deposit_insert_only_disk_rolls_back_without_dupe" {
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
     let grid_sid: u16 = RS_SCREEN_GRID.to_u16()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             // A. Single insert-only disk: failed set_player_slot via HUD leaves 0 on disk and 1 on player.
             let seed: RsLiveState = RsLiveState.new()
@@ -6995,7 +6995,7 @@ test "rs_drive_close_defers_while_cursor_sync_pending" {
         capacity: storage.DISK_ITEM_1K
     }
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_DISK_DRIVE, 0u8)
@@ -7184,7 +7184,7 @@ test "rs_net_c2s_rejected_click_preserves_rev_and_deltas_partial_reports_deliver
     let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
     let grid_sid: u16 = RS_SCREEN_GRID.to_u16()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
@@ -7383,7 +7383,7 @@ test "rs_failed_deposit_stale_external_inventory_rolls_back_net_and_hud" {
     let iron: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
     let grid_sid: u16 = RS_SCREEN_GRID.to_u16()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
@@ -7517,7 +7517,7 @@ test "rs_failed_deposit_external_overflow_rolls_back_and_preserves_prior" {
     let gold: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_GOLD, 0u32)
     let grid_sid: u16 = RS_SCREEN_GRID.to_u16()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
@@ -7778,7 +7778,7 @@ test "rs_live_hooks_absent_load_hydrates_clot_and_excludes_static_recipes_from_s
     assert dec_f.world.recipes.recipes.len() == 1u64
     assert craft.RecipeIndex.find_by_id(dec_f.world.recipes, pat_a).is_some()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         // 1. Fresh world: on_init hydrates recipes, then Absent on_world_load keeps .clot data hydrated.
         on_init()
         assert rs_hooks_recipe_count() == static_count.to_u64()
@@ -7901,7 +7901,7 @@ test "rs_live_hooks_escape_single_tick_tap_and_held_edge" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
     defer marrow.sim_close(move sim)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         assert on_world_save()
         assert on_world_load()
@@ -8060,7 +8060,7 @@ test "rs_live_hooks_portbus_raw_stock_tag28_roundtrip_and_hydration" {
     wire.put_i64_le(mut payload, 24u64, 12i64)
     payload[32u64] = marrow.PORT_DOMAIN_ITEM
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         assert !on_world_load()
         match rhk_try_claim_existing() {
@@ -8215,7 +8215,7 @@ test "rs_jei_transfer_failed_player_write_rolls_back_and_replies_after_write" {
     let r_iron: u32 = 9101u32
     let r_pair: u32 = 9102u32
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         provide { RlhTestFaultyWorldWrite(sim, fault) } {
             let seed: RsLiveState = RsLiveState.new()
             assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)
@@ -8686,7 +8686,7 @@ test "rs_live_hooks_pack_update_preserves_conflicting_player_pattern" {
     marrow.sim_set_clot_section(sim, RHK_CLOT_SEC_RECIPES, move mrc2_raw)
     let wkey: u64 = rhk_world_blob_key()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_hooks_world_save(seed)
         on_init()
         assert on_world_load()
@@ -8771,7 +8771,7 @@ test "rs_live_hooks_lazy_load_rehydrates_static_recipes" {
     let out_k: u64 = content.canonical_parse_hash("minecraft:iron_block")
     let wkey: u64 = rhk_world_blob_key()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         // Save a compact world containing only one player pattern (zero static recipes).
         let compact: RsLiveState = RsLiveState.new()
         assert encode_pattern(
@@ -8813,7 +8813,7 @@ test "rs_live_hooks_lazy_load_rehydrates_static_recipes" {
         assert dec1.world.recipes.recipes.len() == 1u64
         assert craft.RecipeIndex.find_by_id(dec1.world.recipes, pat_id).is_some()
 
-        // 2. Lazy load through a non-DataV2 hook (on_block_place) rehydrates on the next on_server_tick.
+        // 2. Lazy load through a non-Data hook (on_block_place) rehydrates on the next on_server_tick.
         reset_rs_live_state()
         on_init()
         let ev: marrow.EventContext = marrow.event_context_empty()
@@ -8882,7 +8882,7 @@ test "rs_live_hooks_stateful_world_load_save_preserves_tag28" {
     assert dec_seed == 2u32
     let carried: RsLiveState = RsLiveState.new()
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         // 1. Absent legacy RSSF branch: save with tag 28, round-trip via rs_hooks_world_load / rs_hooks_world_save.
         let zero: [u8; 32] = [0u8; 32]
         let init_blob: Vec<u8> = rhk_encode_world_blob_ex(RsLiveState.new(), false, zero, [], pb_seed)
@@ -8957,7 +8957,7 @@ test "rs_live_hooks_stateful_world_load_save_preserves_tag28" {
     // 4. State carries tag 28 across independent SimHost instances.
     let sim2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
     defer marrow.sim_close(move sim2)
-    provide { marrow.SimHostV2(sim2) } {
+    provide { marrow.SimHost(sim2) } {
         assert rs_hooks_world_save(carried)
         assert on_world_load()
         match rhk_try_claim_existing() {
@@ -8980,7 +8980,7 @@ test "rs_live_hooks_escape_tap_closes_single_layer_per_frame" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
     defer marrow.sim_close(move sim)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         assert on_world_save()
         assert on_world_load()

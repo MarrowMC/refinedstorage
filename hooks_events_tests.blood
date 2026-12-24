@@ -1,9 +1,9 @@
 namespace refinedstorage
 
 // Unit and integration tests verifying `mods/refinedstorage/hooks.blood` wired onto live
-// `marrow.Core.event_context()`, `marrow.Core.camera_pose()`, chunk coordinate tracking,
+// `marrow.Core.event_context()`, `marrow.Gpu.camera_pose()`, chunk coordinate tracking,
 // network graph rebuilds, `WorldWrite.open_screen`, and 36-slot player inventory + carried
-// sync under `marrow.SimHostV2`.
+// sync under `marrow.SimHost`.
 //
 // All private helpers use the `rhet_` prefix.
 
@@ -153,7 +153,7 @@ test "rs_events_place_all_368_hash_resolution_interact_break_and_graph_rebuild" 
     let _peid: ai.EntityId = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 2.5f64, y: 64.5f64, z: 2.5f64 })
     rhet_install_atlas(sim)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
 
         // Stage a stale RS_SAVE_KEY_BLOCK_EVENT to prove hook_id != 0 ignores the Save fallback.
@@ -294,14 +294,14 @@ test "rs_events_live_camera_pose_culling_and_chunk_tracking" {
     defer marrow.sim_close(move sim)
     rhet_install_atlas(sim)
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
 
         // Place black_cable at (0, 64, 0) in Overworld (dim 0) with NO RS_SAVE_KEY_RENDER_CAM staged.
         marrow.sim_set_event_context(sim, rhet_block_ev(RHET_HOOK_BLOCK_PLACE, 0i32, 0i32, 64i32, 0i32, 0u8, 1u32, rhet_rs_hash("black_cable"), 0u64, 0u32))
         assert on_block_place()
 
-        // Camera nearby in dim 0 renders the cable using Core.camera_pose().
+        // Camera nearby in dim 0 renders the cable using Gpu.camera_pose().
         marrow.sim_set_camera_pose(sim, rhet_cam(0i32, 0.5f64, 64.5f64, 3.5f64))
         let inst_ow: u32 = on_world_render_instanced()
         assert inst_ow > 0u32
@@ -413,7 +413,7 @@ test "rs_events_hud_syncs_36_player_inventory_slots_and_non_default_player" {
         aux_val: 0u64
     }
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         // Seed powered network: creative controller + disk drive with 100 iron + grid.
         let seed: RsLiveState = RsLiveState.new()
         assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_CREATIVE_CONTROLLER, RS_COLOR_LIGHT_BLUE)

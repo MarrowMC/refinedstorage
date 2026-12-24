@@ -1,6 +1,6 @@
 namespace refinedstorage
 
-// End-to-end `marrow.SimHostV2` live vertical-slice tests for `mods/refinedstorage/hooks.blood`,
+// End-to-end `marrow.SimHost` live vertical-slice tests for `mods/refinedstorage/hooks.blood`,
 // `live_hooks.blood`, and `gui_sdk.blood` exercising only canonical 0-argument `on_*()` entrypoints:
 //
 // 1. 3-mod live factory loop: slot 8 (RS2 `hooks.blood`), slot 9 (simulated `CreativePowerPool`
@@ -9,7 +9,7 @@ namespace refinedstorage
 //    via `on_block_interact` + `on_hud_2d` click, `on_server_tick` x200 (`0 -> >0` FE charge,
 //    `network_active == true`, exact glass conservation with 0 dupes and 0 voids), `CraftingGrid`
 //    recipe arrow (`jei.open_category = "minecraft:crafting"`), `on_net_c2s` `"marrow:recipe_transfer"`,
-//    craft + shift-click extract into real player inventory, `Escape` (`WorldWrite.close_screen()`),
+//    craft + shift-click extract into real player inventory, `Escape` (`WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID)`),
 //    `on_world_save` -> `std.hot` reset -> `on_world_load` full round-trip, `on_block_break`, and
 //    `on_shutdown` with 0 leaked `PortBus` endpoints.
 // 2. `PatternGrid` arrow + transfer, `CraftingGrid` `CraftStack` storage-first + player-inv pull,
@@ -351,14 +351,14 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
     // Slot 9: CreativePowerPool at (-1, 64, 0), pushing up to 1M FE/t east into Controller (0, 64, 0).
     let k_gen: marrow.PortEndpointKey = marrow.port_endpoint_key(RHC_DIM, -1i32, 64i32, 0i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ENERGY)
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_POWER)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_register(RHC_DIM, -1i32, 64i32, 0i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_EXTRACT, 1_000_000i64)
     }
 
     // Slot 10: StoneworksFactory at (3, 64, 1), exporting minecraft:glass on FACE_NORTH.
     let k_sw: marrow.PortEndpointKey = marrow.port_endpoint_key(RHC_DIM, 3i32, 64i32, 1i32, mesh.FACE_NORTH, marrow.PORT_DOMAIN_ITEM)
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_STONEWORKS)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_register(RHC_DIM, 3i32, 64i32, 1i32, mesh.FACE_NORTH, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_EXTRACT, 64i64)
     }
 
@@ -366,7 +366,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
 
     // Slot 8: RS2 live 0-arg entrypoints.
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         let s0: RsLiveSnapshot = rs_live_state_snapshot()
         assert s0.present && !s0.dirty && !s0.has_world
@@ -423,7 +423,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
     while tick < 200u32 {
         // Slot 9: CreativePowerPool pushes up to 1M FE/t east into RS2 Controller.
         marrow.sim_set_active_mod_slot(sim, RHC_SLOT_POWER)
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             let cv: marrow.PortView = marrow.WorldRead.port_query_neighbor(RHC_DIM, -1i32, 64i32, 0i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ENERGY)
             if cv.present {
                 let sent: i64 = marrow.WorldWrite.port_insert(RHC_DIM, 0i32, 64i32, 0i32, cv.face, marrow.PORT_DOMAIN_ENERGY, RHC_FE_HASH, 0u32, 1_000_000i64, false)
@@ -441,7 +441,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         let room: i64 = 64i64 - port_now
         let publish: i64 = if sw_buf < room { sw_buf } else { room }
         if publish > 0i64 {
-            provide { marrow.SimHostV2(sim) } {
+            provide { marrow.SimHost(sim) } {
                 assert marrow.WorldWrite.port_sync_state(
                     RHC_DIM,
                     3i32,
@@ -459,7 +459,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
 
         // Slot 8: RS2 server tick.
         marrow.sim_set_active_mod_slot(sim, RHC_SLOT_RS2)
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             assert on_server_tick() == (tick + 1u32).to_u64()
         }
         tick += 1u32
@@ -470,7 +470,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
     // Inspect RS2 state after 200 ticks: charged, powered, glass imported into 64k disk with 0 dupes/voids.
     let glass_in_disk_after_run: i64 = 0i64
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert on_world_save()
         let mid: RsLiveState = RsLiveState.new()
         assert rs_hooks_world_load(mut mid)
@@ -516,7 +516,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         assert on_hud_2d()
         assert rhc_count_player_item(RHC_PID, pane) == 16i64
 
-        // Press Escape -> on_input cancels event, screen closes, and WorldWrite.close_screen() clears host state.
+        // Press Escape -> on_input cancels event, screen closes, and WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID) clears host state.
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.event_cancelled = false })
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
         rhc_clear_ui(sim)
@@ -568,11 +568,11 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
 
     // Unregister slot 9 and slot 10 ports -> 0 leaked endpoints in the entire PortBus.
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_POWER)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_unregister(RHC_DIM, -1i32, 64i32, 0i32, mesh.FACE_EAST, marrow.PORT_DOMAIN_ENERGY)
     }
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_STONEWORKS)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_unregister(RHC_DIM, 3i32, 64i32, 1i32, mesh.FACE_NORTH, marrow.PORT_DOMAIN_ITEM)
     }
     assert marrow.sim_port_get(sim, k_gen).is_none()
@@ -599,7 +599,7 @@ test "rs_hooks_v2_jei_ghost_pattern_wrench_handheld_and_interface_rescue" {
     marrow.sim_set_clot_section(sim, 10u8, move mtag)
 
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
 
         // 1. Place Controller, DiskDrive, WirelessTransmitter, CraftingGrid, PatternGrid, Importer, ExternalStorage, Interface.
@@ -869,13 +869,13 @@ test "rs_hooks_v2_orientation_raw_xxh64_portbus_crafting_and_transfer_guard" {
     let vib_hash: u64 = content.canonical_parse_hash("enderio:vibrant_alloy_ingot")
     let vib_rk: resource.ResourceKey = rhc_item_key("enderio:vibrant_alloy_ingot")
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_STONEWORKS)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.port_register(RHC_DIM, 3i32, 64i32, 1i32, mesh.FACE_NORTH, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_EXTRACT, 64i64)
         assert marrow.WorldWrite.port_sync_state(RHC_DIM, 3i32, 64i32, 1i32, mesh.FACE_NORTH, marrow.PORT_DOMAIN_ITEM, vib_hash, 0u32, 4i64)
     }
 
     marrow.sim_set_active_mod_slot(sim, RHC_SLOT_RS2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         assert rs_hooks_recipe_count() == 1u64
 
@@ -997,7 +997,7 @@ test "rs_hooks_v2_orientation_raw_xxh64_portbus_crafting_and_transfer_guard" {
     }
     rhc_clear_ui(sim)
     marrow.sim_set_slot_action(sim, "craft_in_4", marrow.SlotAction.PlaceAll)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert rs_gui_sdk_frame(mut cst, mut cui).changed
     }
     let out_after_place: storage.SlotStack = match cst.active_core_binding {
@@ -1020,7 +1020,7 @@ test "placed machines face the player and attachments face away from the clicked
         s.viewport_w = 640i32
         s.viewport_h = 360i32
     })
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         let yaws: [f32; 4] = [0.0f32, 90.0f32, 180.0f32, -90.0f32]
         let want: [u8; 4] = [world_pool.FACE_NORTH, world_pool.FACE_EAST, world_pool.FACE_SOUTH, world_pool.FACE_WEST]

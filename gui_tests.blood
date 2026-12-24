@@ -1154,7 +1154,7 @@ test "rs_gui_draw_sprite_subrect_blits_loaded_atlas_and_falls_back_when_unloaded
 }
 
 // ---------------------------------------------------------------------------
-// Wave 4B `ContainerSession` + `SyncSchema` + `UiV2` + Fluid/Pattern Tests
+// Wave 4B `ContainerSession` + `SyncSchema` + `Ui` + Fluid/Pattern Tests
 // ---------------------------------------------------------------------------
 
 priv fn rgt_sim_new(vw: i32, vh: i32) -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
@@ -1229,7 +1229,7 @@ test "rs_gui_sdk_all_10_screens_render_sharp_with_container_session_and_sync" {
                 let data: RsSdkFrameData = RsSdkFrameData.new()
                 let sim_l: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rgt_sim_new(640i32, 360i32)
                 defer marrow.sim_close(move sim_l)
-                provide { marrow.SimHostV2(sim_l) } {
+                provide { marrow.SimHost(sim_l) } {
                     let rl: RsSdkFrameResult = render_rs_screen_sdk(light, mut b, data)
                     assert rl.panel_rect.w > 0.0f32 && rl.panel_rect.h > 0.0f32
                     assert rgt_is_whole_px(rl.panel_rect.x) && rgt_is_whole_px(rl.panel_rect.y)
@@ -1238,7 +1238,7 @@ test "rs_gui_sdk_all_10_screens_render_sharp_with_container_session_and_sync" {
 
                 let sim_d: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rgt_sim_new(640i32, 360i32)
                 defer marrow.sim_close(move sim_d)
-                provide { marrow.SimHostV2(sim_d) } {
+                provide { marrow.SimHost(sim_d) } {
                     let rd: RsSdkFrameResult = render_rs_screen_sdk(dark, mut b, data)
                     assert rd.panel_rect.w > 0.0f32 && rd.panel_rect.h > 0.0f32
                     rgt_sim_assert_sharp_and_region(sim_d, rd.panel_rect)
@@ -1289,12 +1289,12 @@ test "rs_gui_container_session_actions_meta_id_and_reach_guards" {
     assert RsScreenBinding.slot_stack(b, 36u16).item_hash == iron.id_hash
     assert RsScreenBinding.slot_stack(b, 36u16).count == 10i32
 
-    // Live UiV2 slot gesture dispatch via SimHostV2 -> render_rs_screen_sdk -> storage.apply_click.
+    // Live Ui slot gesture dispatch via SimHost -> render_rs_screen_sdk -> storage.apply_click.
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rgt_sim_new(640i32, 360i32)
     defer marrow.sim_close(move sim)
     marrow.sim_set_slot_action(sim, "rs_slot_36", marrow.SlotAction.PickupHalf)
     let data: RsSdkFrameData = RsSdkFrameData.new()
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let res: RsSdkFrameResult = render_rs_screen_sdk(kit_vanilla.VanillaTheme.dark(), mut b, data)
         assert res.applied_clicks == 1u32
     }
@@ -1372,7 +1372,7 @@ test "rs_gui_sync_schema_delta_security_and_grid_search_sort_scroll" {
     marrow.sim_click(sim, "grid_sort_key")
     marrow.sim_set_slider(sim, "grid_scrollbar", 36.0f32)
     let data: RsSdkFrameData = RsSdkFrameData.new()
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let r: RsSdkFrameResult = render_rs_screen_sdk(kit_vanilla.VanillaTheme.dark(), mut gb, data)
         assert r.query_changed
         assert r.sort_changed
@@ -1614,7 +1614,7 @@ test "rs_gui_sdk_render_preserves_full_64bit_hashes_and_unfolds_rs_items" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rgt_sim_new(640i32, 360i32)
     defer marrow.sim_close(move sim)
     let data: RsSdkFrameData = RsSdkFrameData.new()
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let _res: RsSdkFrameResult = render_rs_screen_sdk(kit_vanilla.VanillaTheme.light(), mut b, data)
     }
 

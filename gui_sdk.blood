@@ -1,12 +1,12 @@
 namespace refinedstorage
 
-// Authentic Minecraft-native `marrow.UiV2` renderer for all Refined Storage 2 screens.
+// Authentic Minecraft-native `marrow.Ui` renderer for all Refined Storage 2 screens.
 //
 // Design invariants:
 //   - Integer pixel grid (`0 px` corners, `radius_px == 0` on every emitted surface).
 //   - Crisp `#C6C6C6` stone (light) and `#2B2D32` dark-slate (dark) 9-slice bevels and
 //     recessed inset wells, with `Mojangles` hard 1px drop shadow on dark/overlay labels.
-//   - Real `marrow.UiV2.slot_ex` calls (without `SLOT_FLAG_NO_FRAME` so the runtime routes
+//   - Real `marrow.Ui.slot_ex` calls (without `SLOT_FLAG_NO_FRAME` so the runtime routes
 //     directly to `ui.item_slot` with full 64-bit `count_i64` compact counts).
 //   - Populates real `ItemView.key`, `nbt_hash` (`meta_id`), and `count_i64`; never emits
 //     synthetic `"item:${hash}"` or `"fluid:${hash}"` strings that break icon lookup.
@@ -864,7 +864,7 @@ priv fn rgs_snap_portable_scroll_row(scroll_y: f32, max_row: u32) -> u32 {
     }
 }
 
-priv fn rgs_solid(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
+priv fn rgs_solid(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) || !(r.w > 0.0f32) || !(r.h > 0.0f32) {
         return
     }
@@ -874,7 +874,7 @@ priv fn rgs_solid(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
         kit_vanilla.snap_px(r.w),
         kit_vanilla.snap_px(r.h),
     )
-    marrow.UiV2.surface(sr, marrow.SurfaceStyle {
+    marrow.Ui.surface(sr, marrow.SurfaceStyle {
         mode: marrow.SURF_SOLID_RECT
         rgba0: rgba
         rgba1: rgba
@@ -886,7 +886,7 @@ priv fn rgs_solid(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
     })
 }
 
-priv fn rgs_border_1px(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
+priv fn rgs_border_1px(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) || !(r.w >= 2.0f32) || !(r.h >= 2.0f32) {
         return
     }
@@ -900,7 +900,7 @@ priv fn rgs_border_1px(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
     rgs_solid(marrow.rect(x + w - 1.0f32, y + 1.0f32, 1.0f32, h - 2.0f32), rgba)
 }
 
-priv fn rgs_inset_box(r: marrow.Rect, dark: bool) needs { marrow.UiV2 } {
+priv fn rgs_inset_box(r: marrow.Rect, dark: bool) needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) || !(r.w > 0.0f32) || !(r.h > 0.0f32) {
         return
     }
@@ -916,7 +916,7 @@ priv fn rgs_inset_box(r: marrow.Rect, dark: bool) needs { marrow.UiV2 } {
     }
 }
 
-priv fn rgs_inset_border(r: marrow.Rect, dark: bool, used_sheet: bool) needs { marrow.UiV2 } {
+priv fn rgs_inset_border(r: marrow.Rect, dark: bool, used_sheet: bool) needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) || !(r.w >= 2.0f32) || !(r.h >= 2.0f32) {
         return
     }
@@ -934,36 +934,36 @@ priv fn rgs_inset_border(r: marrow.Rect, dark: bool, used_sheet: bool) needs { m
     rgs_solid(marrow.rect(r.x + r.w - 1.0f32, r.y + 1.0f32, 1.0f32, r.h - 2.0f32), br)
 }
 
-priv fn rgs_label(id: str, text_str: str, x: f32, y: f32, dark: bool) needs { marrow.UiV2 } {
+priv fn rgs_label(id: str, text_str: str, x: f32, y: f32, dark: bool) needs { marrow.Ui } {
     if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
         return
     }
     let flags: u8 = if dark { marrow.GLYPH_FLAG_SHADOW } else { 0u8 }
     let no_node: u8 = if id.len() == 0u64 { marrow.GLYPH_FLAG_NO_NODE } else { 0u8 }
-    marrow.UiV2.glyph_run(id, text_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, rgs_ink(dark), flags | no_node)
+    marrow.Ui.glyph_run(id, text_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, rgs_ink(dark), flags | no_node)
 }
 
-priv fn rgs_label_col(id: str, text_str: str, x: f32, y: f32, rgba: u32, shadow: bool) needs { marrow.UiV2 } {
+priv fn rgs_label_col(id: str, text_str: str, x: f32, y: f32, rgba: u32, shadow: bool) needs { marrow.Ui } {
     if !std.f32.is_finite(x) || !std.f32.is_finite(y) {
         return
     }
     let sflag: u8 = if shadow { marrow.GLYPH_FLAG_SHADOW } else { 0u8 }
     let nflag: u8 = if id.len() == 0u64 { marrow.GLYPH_FLAG_NO_NODE } else { 0u8 }
-    marrow.UiV2.glyph_run(id, text_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, rgba, sflag | nflag)
+    marrow.Ui.glyph_run(id, text_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, rgba, sflag | nflag)
 }
 
 priv fn rgs_is_hc(th: kit_vanilla.VanillaTheme) -> bool {
     th.mode == theme.ThemeMode.HighContrast
 }
 
-priv fn rgs_draw_backdrop(vw: f32, vh: f32) needs { marrow.UiV2 } {
+priv fn rgs_draw_backdrop(vw: f32, vh: f32) needs { marrow.Ui } {
     if !std.f32.is_finite(vw) || !std.f32.is_finite(vh) || !(vw > 0.0f32) || !(vh > 0.0f32) {
         return
     }
     let sw: f32 = kit_vanilla.snap_px(vw)
     let sh: f32 = kit_vanilla.snap_px(vh)
-    marrow.UiV2.push_layer(marrow.UiLayer.Bg)
-    marrow.UiV2.surface(
+    marrow.Ui.push_layer(marrow.UiLayer.Bg)
+    marrow.Ui.surface(
         marrow.rect(0.0f32, 0.0f32, sw, sh),
         marrow.SurfaceStyle {
             mode: marrow.SURF_SOLID_RECT
@@ -976,14 +976,14 @@ priv fn rgs_draw_backdrop(vw: f32, vh: f32) needs { marrow.UiV2 } {
             flags: 0u8
         },
     )
-    marrow.UiV2.pop_layer()
+    marrow.Ui.pop_layer()
 }
 
-priv fn rgs_sprite_full(full_path: str, w: f32, h: f32, dst: marrow.Rect, tint: u32) -> bool needs { marrow.UiV2 } {
+priv fn rgs_sprite_full(full_path: str, w: f32, h: f32, dst: marrow.Rect, tint: u32) -> bool needs { marrow.Ui } {
     if full_path.len() == 0u64 || !rgs_rect_is_finite(dst) || !(dst.w > 0.0f32) || !(dst.h > 0.0f32) {
         return false
     }
-    marrow.UiV2.sprite(
+    marrow.Ui.sprite(
         content.id_hash_full(full_path),
         marrow.rect(0.0f32, 0.0f32, w, h),
         kit_vanilla.snap_rect(dst),
@@ -991,7 +991,7 @@ priv fn rgs_sprite_full(full_path: str, w: f32, h: f32, dst: marrow.Rect, tint: 
     )
 }
 
-priv fn rgs_draw_sheet_bg(screen: RsAtlasScreen, vis_rows: u16, panel_r: marrow.Rect) -> bool needs { marrow.UiV2 } {
+priv fn rgs_draw_sheet_bg(screen: RsAtlasScreen, vis_rows: u16, panel_r: marrow.Rect) -> bool needs { marrow.Ui } {
     let count: u16 = rs_screen_bg_blit_count(screen, vis_rows)
     if count == 0u16 {
         return false
@@ -1008,7 +1008,7 @@ priv fn rgs_draw_sheet_bg(screen: RsAtlasScreen, vis_rows: u16, panel_r: marrow.
             b.w.to_f32(),
             b.h.to_f32(),
         )
-        if !marrow.UiV2.sprite(rs_atlas_texture_hash(b.texture), src, dst, RGS_COL_WHITE) {
+        if !marrow.Ui.sprite(rs_atlas_texture_hash(b.texture), src, dst, RGS_COL_WHITE) {
             return false
         }
         i += 1u16
@@ -1025,8 +1025,8 @@ priv fn rgs_begin_panel_sheet(
     pw: u16,
     ph: u16,
     mut ui_st: RsGuiSdkUiState,
-) -> (marrow.Rect, bool) needs { marrow.UiV2 } {
-    let (vw_f, vh_f): (f32, f32) = marrow.UiV2.viewport()
+) -> (marrow.Rect, bool) needs { marrow.Ui } {
+    let (vw_f, vh_f): (f32, f32) = marrow.Ui.viewport()
     let vw: i32 = rgs_safe_viewport_dim(vw_f, 640i32)
     let vh: i32 = rgs_safe_viewport_dim(vh_f, 360i32)
     rgs_draw_backdrop(vw.to_f32(), vh.to_f32())
@@ -1047,11 +1047,11 @@ priv fn rgs_begin_panel_sheet(
                         false,
                     )
                 }
-                marrow.UiV2.r#region("${id}.excl", sheet_r, true)
-                marrow.UiV2.r#region("refinedstorage.panel", sheet_r, true)
-                let inter: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Panel, title, 0.0f32, true, true, sheet_r)
+                marrow.Ui.r#region("${id}.excl", sheet_r, true)
+                marrow.Ui.r#region("refinedstorage.panel", sheet_r, true)
+                let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Panel, title, 0.0f32, true, true, sheet_r)
                 if inter.hovered {
-                    marrow.UiV2.capture_mouse()
+                    marrow.Ui.capture_mouse()
                 }
                 ui_st.last_panel_rect = sheet_r
                 return (sheet_r, true)
@@ -1063,7 +1063,7 @@ priv fn rgs_begin_panel_sheet(
     // Authentic Minecraft stone (#C6C6C6) or dark-slate (#2B2D32) 9-slice panel with 0px corners.
     rgs_solid(panel_r, if dark { RGS_COL_SLATE_BG } else { RGS_COL_STONE_BG })
     kit_vanilla.container_panel_sdk(th, id, title, panel_r)
-    marrow.UiV2.r#region("refinedstorage.panel", panel_r, true)
+    marrow.Ui.r#region("refinedstorage.panel", panel_r, true)
     ui_st.last_panel_rect = panel_r
     (panel_r, false)
 }
@@ -1075,7 +1075,7 @@ priv fn rgs_begin_panel(
     pw: u16,
     ph: u16,
     mut ui_st: RsGuiSdkUiState,
-) -> marrow.Rect needs { marrow.UiV2 } {
+) -> marrow.Rect needs { marrow.Ui } {
     let (panel_r, _): (marrow.Rect, bool) = rgs_begin_panel_sheet(th, id, title, Option<RsAtlasScreen>.None, 0u16, pw, ph, mut ui_st)
     panel_r
 }
@@ -1086,13 +1086,13 @@ priv fn rgs_draw_centered_btn_label(
     rgba: u32,
     shadow: bool,
     pressed: bool,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     if label.len() == 0u64 {
         return
     }
-    let raw_lh: f32 = marrow.UiV2.line_height(0u8, 1.0f32)
+    let raw_lh: f32 = marrow.Ui.line_height(0u8, 1.0f32)
     let lh: f32 = if std.f32.is_finite(raw_lh) && raw_lh > 0.0f32 { raw_lh } else { 8.0f32 }
-    let raw_tw: f32 = marrow.UiV2.measure_text(label, 0u8, 1.0f32, marrow.GLYPH_FLAG_RICH)
+    let raw_tw: f32 = marrow.Ui.measure_text(label, 0u8, 1.0f32, marrow.GLYPH_FLAG_RICH)
     let tw: f32 = if std.f32.is_finite(raw_tw) && raw_tw > 0.0f32 { raw_tw } else { 0.0f32 }
     let min_pad: f32 = if sr.w <= 18.0f32 { 1.0f32 } else { 2.0f32 }
     let ideal_x: f32 = sr.x + (sr.w - tw) * 0.5f32
@@ -1100,7 +1100,7 @@ priv fn rgs_draw_centered_btn_label(
     let press_off: f32 = if pressed { 1.0f32 } else { 0.0f32 }
     let ty: f32 = kit_vanilla.snap_px(sr.y + (sr.h - lh) * 0.5f32) + press_off
     let flags: u8 = marrow.GLYPH_FLAG_RICH | marrow.GLYPH_FLAG_NO_NODE | (if shadow { marrow.GLYPH_FLAG_SHADOW } else { 0u8 })
-    marrow.UiV2.glyph_run("", label, tx, ty, 0u8, 1.0f32, rgba, flags)
+    marrow.Ui.glyph_run("", label, tx, ty, 0u8, 1.0f32, rgba, flags)
 }
 
 priv fn rgs_draw_button_visual(
@@ -1110,7 +1110,7 @@ priv fn rgs_draw_button_visual(
     hovered: bool,
     pressed: bool,
     sr: marrow.Rect,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let hc: bool = rgs_is_hc(th)
     let dark: bool = rgs_is_dark(th) || hc
     let dark_btn: bool = enabled && dark
@@ -1130,7 +1130,7 @@ priv fn rgs_draw_button_visual(
         theme.SPR_BTN_IDLE
     }
     let tint: u32 = if pressed && !dark_btn { RGS_COL_BTN_PRESSED_TINT } else { RGS_COL_WHITE }
-    marrow.UiV2.nine_slice(spr, sr, 1.0f32, false, tint)
+    marrow.Ui.nine_slice(spr, sr, 1.0f32, false, tint)
     if hc {
         rgs_border_1px(sr, if hovered { th.tokens.border_focus } else { th.tokens.border_outer })
     }
@@ -1151,7 +1151,7 @@ priv fn rgs_button(
     label: str,
     enabled: bool,
     r: marrow.Rect,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) {
         return false
     }
@@ -1159,9 +1159,9 @@ priv fn rgs_button(
     if !(sr.w > 0.0f32) || !(sr.h > 0.0f32) {
         return false
     }
-    let inter: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
+    let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
     if inter.hovered || inter.held {
-        marrow.UiV2.capture_mouse()
+        marrow.Ui.capture_mouse()
     }
     let hovered: bool = enabled && inter.hovered
     let pressed: bool = enabled && inter.held
@@ -1176,7 +1176,7 @@ priv fn rgs_cycle_button(
     options: [str],
     selected: u32,
     r: marrow.Rect,
-) -> u32 needs { marrow.UiV2 } {
+) -> u32 needs { marrow.Ui } {
     let n: u64 = options.len()
     if n == 0u64 {
         return 0u32
@@ -1191,9 +1191,9 @@ priv fn rgs_cycle_button(
     }
     let cur_opt: str = options[cur.to_u64()]
     let cur_lbl: str = if prefix.len() > 0u64 { "${prefix}: ${cur_opt}" } else { cur_opt.clone() }
-    let inter: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Button, cur_lbl, cur.to_f32(), false, true, sr)
+    let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, cur_lbl, cur.to_f32(), false, true, sr)
     if inter.hovered || inter.held {
-        marrow.UiV2.capture_mouse()
+        marrow.Ui.capture_mouse()
     }
     let next: u32 = if inter.clicked { ((cur.to_u64() + 1u64) % n).to_u32() } else { cur }
     let show_opt: str = options[next.to_u64()]
@@ -1209,7 +1209,7 @@ priv fn rgs_side_btn_sprite(
     enabled: bool,
     r: marrow.Rect,
     icon_path: str,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) {
         return false
     }
@@ -1217,9 +1217,9 @@ priv fn rgs_side_btn_sprite(
     if !(sr.w > 0.0f32) || !(sr.h > 0.0f32) {
         return false
     }
-    let inter: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
+    let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
     if inter.hovered || inter.held {
-        marrow.UiV2.capture_mouse()
+        marrow.Ui.capture_mouse()
     }
     let hovered: bool = enabled && inter.hovered
     let pressed: bool = enabled && inter.held
@@ -1232,7 +1232,7 @@ priv fn rgs_side_btn_sprite(
             theme.SPR_BTN_IDLE
         }
         let frame_tint: u32 = if pressed && enabled { RGS_COL_BTN_PRESSED_TINT } else { RGS_COL_WHITE }
-        marrow.UiV2.nine_slice(spr, sr, 1.0f32, false, frame_tint)
+        marrow.Ui.nine_slice(spr, sr, 1.0f32, false, frame_tint)
         let ic_r: marrow.Rect = marrow.rect(
             sr.x + 1.0f32,
             sr.y + 1.0f32 + (if pressed { 1.0f32 } else { 0.0f32 }),
@@ -1265,19 +1265,19 @@ priv fn rgs_redstone_side_btn(
     mode: u8,
     x: f32,
     y: f32,
-) -> u8 needs { marrow.UiV2 } {
+) -> u8 needs { marrow.Ui } {
     let cur: u8 = if mode < kit_vanilla.REDSTONE_MODE_COUNT { mode } else { 0u8 }
     if !rgs_is_dark(th) && !rgs_is_hc(th) && std.f32.is_finite(x) && std.f32.is_finite(y) {
         let sr: marrow.Rect = marrow.rect(kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 18.0f32, 18.0f32)
         let lbl: str = if cur == 1u8 { "Redstone: High" } else if cur == 2u8 { "Redstone: Low" } else { "Redstone: Ignore" }
-        let inter: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Button, lbl, cur.to_f32(), cur != 0u8, true, sr)
+        let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, lbl, cur.to_f32(), cur != 0u8, true, sr)
         if inter.hovered || inter.held {
-            marrow.UiV2.capture_mouse()
+            marrow.Ui.capture_mouse()
         }
         let next: u8 = if inter.clicked { (cur + 1u8) % kit_vanilla.REDSTONE_MODE_COUNT } else { cur }
         let spr: u32 = if inter.hovered { theme.SPR_BTN_HOVER } else { theme.SPR_BTN_IDLE }
         let frame_tint: u32 = if inter.held { RGS_COL_BTN_PRESSED_TINT } else { RGS_COL_WHITE }
-        marrow.UiV2.nine_slice(spr, sr, 1.0f32, false, frame_tint)
+        marrow.Ui.nine_slice(spr, sr, 1.0f32, false, frame_tint)
         let press_off: f32 = if inter.held { 1.0f32 } else { 0.0f32 }
         let ic_r: marrow.Rect = marrow.rect(sr.x + 1.0f32, sr.y + 1.0f32 + press_off, 16.0f32, 16.0f32)
         if !rgs_sprite_full(rgs_redstone_icon_path(next), 16.0f32, 16.0f32, ic_r, RGS_COL_WHITE) {
@@ -1300,7 +1300,7 @@ priv fn rgs_small_sprite_btn(
     spr_dis: str,
     sw: f32,
     sh: f32,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) {
         return false
     }
@@ -1308,9 +1308,9 @@ priv fn rgs_small_sprite_btn(
     if !(sr.w > 0.0f32) || !(sr.h > 0.0f32) {
         return false
     }
-    let inter: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
+    let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
     if inter.hovered || inter.held {
-        marrow.UiV2.capture_mouse()
+        marrow.Ui.capture_mouse()
     }
     let hovered: bool = enabled && inter.hovered
     let pressed: bool = enabled && inter.held
@@ -1335,7 +1335,7 @@ priv fn rgs_draw_scrollbar_thumb_proc(
     tr: marrow.Rect,
     can_scroll: bool,
     hovered: bool,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     if !(tr.w >= 4.0f32) || !(tr.h >= 4.0f32) {
         return
     }
@@ -1418,7 +1418,7 @@ priv fn rgs_scrollbar(
     content_h: f32,
     scroll_y: f32,
     used_sheet: bool,
-) -> f32 needs { marrow.UiV2 } {
+) -> f32 needs { marrow.Ui } {
     let safe_vh: f32 = if std.f32.is_finite(view_h) && view_h > 0.0f32 { view_h } else { 0.0f32 }
     let safe_ch: f32 = if std.f32.is_finite(content_h) && content_h > 0.0f32 { content_h } else { 0.0f32 }
     let max_scroll: f32 = if safe_ch > safe_vh { safe_ch - safe_vh } else { 0.0f32 }
@@ -1434,18 +1434,18 @@ priv fn rgs_scrollbar(
     if used_sheet && !rgs_is_dark(th) && !rgs_is_hc(th) {
         let held: bool = false
         let next_s: f32 = if can_scroll {
-            let (dragged, di): (f32, marrow.Interaction) = marrow.UiV2.drag_axis(
+            let (dragged, di): (f32, marrow.Interaction) = marrow.Ui.drag_axis(
                 id, "Scrollbar", cur_scroll, 0.0f32, max_scroll, 0.0f32, true, tr,
             )
-            if di.hovered || di.held || marrow.UiV2.hit_test(tr) {
-                marrow.UiV2.capture_mouse()
+            if di.hovered || di.held || marrow.Ui.hit_test(tr) {
+                marrow.Ui.capture_mouse()
             }
             held = di.held
             rgs_clamp_f32(if std.f32.is_finite(dragged) { dragged } else { cur_scroll }, 0.0f32, max_scroll)
         } else {
-            let si: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Slider, "Scrollbar", 0.0f32, false, false, tr)
-            if si.hovered || marrow.UiV2.hit_test(tr) {
-                marrow.UiV2.capture_mouse()
+            let si: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Slider, "Scrollbar", 0.0f32, false, false, tr)
+            if si.hovered || marrow.Ui.hit_test(tr) {
+                marrow.Ui.capture_mouse()
             }
             0.0f32
         }
@@ -1472,7 +1472,7 @@ priv fn rgs_scrollbar(
         }
         let thumb_r: marrow.Rect = marrow.rect(tr.x, thumb_y, thumb_w, thumb_h)
         if !rgs_sprite_full(spr_path, sw, 15.0f32, thumb_r, RGS_COL_WHITE) {
-            rgs_draw_scrollbar_thumb_proc(th, thumb_r, can_scroll, marrow.UiV2.hit_test(thumb_r))
+            rgs_draw_scrollbar_thumb_proc(th, thumb_r, can_scroll, marrow.Ui.hit_test(thumb_r))
         }
         return next_s
     }
@@ -1485,7 +1485,7 @@ priv fn rgs_scrollbar(
         let raw_thumb: layout.Rect = layout.scrollbar_thumb(inner, safe_vh, safe_ch, next_scroll, RGS_SCROLL_MIN_THUMB_H)
         let thumb_l: layout.Rect = layout.clamp_inside(layout.snap_rect(raw_thumb), inner)
         let thumb_r: marrow.Rect = marrow.rect(thumb_l.x, thumb_l.y, thumb_l.w, thumb_l.h)
-        rgs_draw_scrollbar_thumb_proc(th, thumb_r, can_scroll, marrow.UiV2.hit_test(thumb_r))
+        rgs_draw_scrollbar_thumb_proc(th, thumb_r, can_scroll, marrow.Ui.hit_test(thumb_r))
     }
     next_scroll
 }
@@ -1499,12 +1499,12 @@ priv fn rgs_text_box(
     dark: bool,
     accent_rim: u32,
     used_sheet: bool,
-) -> marrow.InputResult needs { marrow.UiV2 } {
+) -> marrow.InputResult needs { marrow.Ui } {
     let sr: marrow.Rect = if rgs_rect_is_finite(r) { kit_vanilla.snap_rect(r) } else { marrow.rect(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
     if sr.w >= 2.0f32 && sr.h >= 2.0f32 {
         rgs_solid(sr, RGS_COL_BLACK)
     }
-    let edit: marrow.InputResult = marrow.UiV2.text_edit(id, val, placeholder, max_bytes, sr, marrow.EDIT_FLAG_BORDERLESS)
+    let edit: marrow.InputResult = marrow.Ui.text_edit(id, val, placeholder, max_bytes, sr, marrow.EDIT_FLAG_BORDERLESS)
     if (accent_rim & 0xFFu32) != 0u32 {
         rgs_border_1px(sr, accent_rim)
     } else if edit.focused {
@@ -1522,7 +1522,7 @@ priv fn rgs_draw_progress_bar_v(
     col: u32,
     r: marrow.Rect,
     used_sheet: bool,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     if !used_sheet || rgs_is_dark(th) || rgs_is_hc(th) {
         kit_vanilla.mc_progress_bar_sdk(th, id, ratio, col, true, r)
         return
@@ -1540,11 +1540,11 @@ priv fn rgs_draw_progress_bar_v(
         let src_v: f32 = if src_h < 70.0f32 { 70.0f32 - src_h } else { 0.0f32 }
         let src: marrow.Rect = marrow.rect(0.0f32, src_v, 16.0f32, if src_h < 1.0f32 { 1.0f32 } else { src_h })
         let key: u64 = content.id_hash_full("assets/refinedstorage/textures/gui/sprites/widget/progress_bar.png")
-        if !marrow.UiV2.sprite(key, src, dst, RGS_COL_WHITE) {
+        if !marrow.Ui.sprite(key, src, dst, RGS_COL_WHITE) {
             rgs_solid(dst, col)
         }
     }
-    let _: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Plot, id, clamped, false, true, sr)
+    let _: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Plot, id, clamped, false, true, sr)
 }
 
 priv fn rgs_view_mode_icon_path(mode: GridViewMode, craftables_only: bool) -> str {
@@ -1915,7 +1915,7 @@ priv fn rgs_decode_storage_slot_action(code: u8) -> Option<(storage.SlotAction, 
     }
 }
 
-/// Emits a real `marrow.UiV2.slot_ex` (routing to `ui.item_slot` with `count_i64`).
+/// Emits a real `marrow.Ui.slot_ex` (routing to `ui.item_slot` with `count_i64`).
 ///
 /// When `ghost` is `true` and a JEI drag payload is active, draws a crisp green drop highlight.
 /// Returns `(slot_action, dropped_drag_key)`.
@@ -1927,7 +1927,7 @@ priv fn rgs_slot_ex(
     r: marrow.Rect,
     ghost: bool,
     mut ui_st: RsGuiSdkUiState,
-) -> (marrow.SlotAction, u64) needs { marrow.UiV2 } {
+) -> (marrow.SlotAction, u64) needs { marrow.Ui } {
     if !rgs_rect_is_finite(r) || !(r.w > 0.0f32) || !(r.h > 0.0f32) {
         return (marrow.SlotAction.None, 0u64)
     }
@@ -1940,9 +1940,9 @@ priv fn rgs_slot_ex(
     let flags: u8 = (if dark { marrow.SLOT_FLAG_DARK } else { 0u8 })
         | (if ghost { marrow.SLOT_FLAG_GHOST } else { 0u8 })
         | (if no_frame { marrow.SLOT_FLAG_NO_FRAME } else { 0u8 })
-    let act: marrow.SlotAction = marrow.UiV2.slot_ex(id, iv, sr, flags)
+    let act: marrow.SlotAction = marrow.Ui.slot_ex(id, iv, sr, flags)
     ui_st.last_emitted_slots += 1u32
-    if no_frame && marrow.UiV2.hit_test(sr) && sr.w >= 4.0f32 && sr.h >= 4.0f32 {
+    if no_frame && marrow.Ui.hit_test(sr) && sr.w >= 4.0f32 && sr.h >= 4.0f32 {
         let hi_r: marrow.Rect = if sr.w >= 24.0f32 && sr.h >= 24.0f32 {
             marrow.rect(sr.x + 5.0f32, sr.y + 5.0f32, 16.0f32, 16.0f32)
         } else {
@@ -1953,11 +1953,11 @@ priv fn rgs_slot_ex(
 
     let dropped_key: u64 = 0u64
     if ghost {
-        let drag: marrow.DragPayload = marrow.UiV2.drag_payload()
+        let drag: marrow.DragPayload = marrow.Ui.drag_payload()
         if !marrow.drag_payload_is_empty(drag) && drag.key != 0u64 {
             rgs_solid(sr, RGS_COL_JEI_GREEN_BG)
             rgs_border_1px(sr, RGS_COL_JEI_GREEN)
-            if marrow.UiV2.hit_test(sr) || act != marrow.SlotAction.None {
+            if marrow.Ui.hit_test(sr) || act != marrow.SlotAction.None {
                 dropped_key = drag.key
             }
         }
@@ -1972,7 +1972,7 @@ priv fn rgs_slot(
     r: marrow.Rect,
     ghost: bool,
     mut ui_st: RsGuiSdkUiState,
-) -> (marrow.SlotAction, u64) needs { marrow.UiV2 } {
+) -> (marrow.SlotAction, u64) needs { marrow.Ui } {
     rgs_slot_ex(dark, false, id, iv, r, ghost, mut ui_st)
 }
 
@@ -2000,7 +2000,7 @@ priv fn rgs_draw_player_inv_ex(
     ox: f32,
     oy: f32,
     mut ui_st: RsGuiSdkUiState,
-) -> (i32, u8) needs { marrow.UiV2 } {
+) -> (i32, u8) needs { marrow.Ui } {
     rgs_label("", "Inventory", ox, oy - 11.0f32, dark)
     let hit_slot: i32 = -1i32
     let hit_code: u8 = 0u8
@@ -2035,7 +2035,7 @@ priv fn rgs_draw_player_inv_raw_views_ex(
     ox: f32,
     oy: f32,
     mut ui_st: RsGuiSdkUiState,
-) -> (i32, u8) needs { marrow.UiV2 } {
+) -> (i32, u8) needs { marrow.Ui } {
     rgs_label("", "Inventory", ox, oy - 11.0f32, dark)
     let hit_slot: i32 = -1i32
     let hit_code: u8 = 0u8
@@ -2066,7 +2066,7 @@ priv fn rgs_draw_player_inv(
     ox: f32,
     oy: f32,
     mut ui_st: RsGuiSdkUiState,
-) -> (i32, u8) needs { marrow.UiV2 } {
+) -> (i32, u8) needs { marrow.Ui } {
     rgs_draw_player_inv_ex(dark, false, meta, inv, ox, oy, mut ui_st)
 }
 
@@ -2077,7 +2077,7 @@ priv fn rgs_draw_player_inv_raw_views(
     ox: f32,
     oy: f32,
     mut ui_st: RsGuiSdkUiState,
-) -> (i32, u8) needs { marrow.UiV2 } {
+) -> (i32, u8) needs { marrow.Ui } {
     rgs_draw_player_inv_raw_views_ex(dark, false, meta, slots, ox, oy, mut ui_st)
 }
 
@@ -2088,7 +2088,7 @@ priv fn rgs_draw_state_player_inv_ex(
     ox: f32,
     oy: f32,
     mut ui_st: RsGuiSdkUiState,
-) -> (i32, u8) needs { marrow.UiV2 } {
+) -> (i32, u8) needs { marrow.Ui } {
     if st.player_inv_slots_valid {
         return rgs_draw_player_inv_raw_views_ex(dark, no_frame, st.grid.meta, st.player_inv_slots, ox, oy, mut ui_st)
     }
@@ -2101,7 +2101,7 @@ priv fn rgs_draw_state_player_inv(
     ox: f32,
     oy: f32,
     mut ui_st: RsGuiSdkUiState,
-) -> (i32, u8) needs { marrow.UiV2 } {
+) -> (i32, u8) needs { marrow.Ui } {
     rgs_draw_state_player_inv_ex(dark, false, st, ox, oy, mut ui_st)
 }
 
@@ -2348,7 +2348,7 @@ priv fn rgs_draw_filter_grid_9_ex(
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
     slot_base: i32,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let i: u64 = 0u64
     while i < 9u64 {
         let sr: marrow.Rect = marrow.rect(
@@ -2388,7 +2388,7 @@ priv fn rgs_draw_filter_grid_9(
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
     slot_base: i32,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     rgs_draw_filter_grid_9_ex(meta, dark, false, id_prefix, ox, oy, keys, mut ui_st, mut act, slot_base)
 }
 
@@ -2402,7 +2402,7 @@ priv fn rgs_draw_upgrade_col_4_ex(
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
     slot_base: i32,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let labels: [str; 4] = ["", "", "", ""]
     let filled: u8 = 0u8
     let s: u8 = 0u8
@@ -2448,7 +2448,7 @@ priv fn rgs_draw_upgrade_col_4(
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
     slot_base: i32,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     rgs_draw_upgrade_col_4_ex(dark, 0u64, id_prefix, ox, oy, upgrades, mut ui_st, mut act, slot_base)
 }
 
@@ -2769,9 +2769,9 @@ priv fn rgs_render_grid_screen(
     mut ui_st: RsGuiSdkUiState,
     portable: bool,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
-    let (_, vh_f): (f32, f32) = marrow.UiV2.viewport()
+    let (_, vh_f): (f32, f32) = marrow.Ui.viewport()
     let is_crafting: bool = !portable && st.grid_kind == RsGridKind.Crafting
     let is_pattern: bool = !portable && st.grid_kind == RsGridKind.Pattern
     let extra_h: u16 = if is_pattern {
@@ -2892,7 +2892,7 @@ priv fn rgs_render_grid_screen(
     ui_st.grid_autofocus_screen_id = grid_eff_id
     ui_st.grid_autofocus_session_id = grid_sess_id
     if grid_just_opened && rgs_search_mode_is_auto(st.grid_search_mode) {
-        marrow.UiV2.set_focus(rgs_grid_search_focus_id())
+        marrow.Ui.set_focus(rgs_grid_search_focus_id())
     }
     let cur_q: str = if portable { st.portable_grid_state.search_query } else { st.grid.query }
     let search_ph: str = if used_sheet { "@mod #tag" } else { "@mod #tag $$tip" }
@@ -2924,7 +2924,7 @@ priv fn rgs_render_grid_screen(
     let grid_inner: marrow.Rect = marrow.rect(px + 7.0f32, py + 19.0f32, 162.0f32, view_h)
     let well_r: marrow.Rect = marrow.rect(px + 6.0f32, py + 18.0f32, 164.0f32, view_h + 2.0f32)
     if used_sheet {
-        let _: marrow.Interaction = marrow.UiV2.sense_ex("grid_well", marrow.UiRole.Panel, "", 0.0f32, false, true, well_r)
+        let _: marrow.Interaction = marrow.Ui.sense_ex("grid_well", marrow.UiRole.Panel, "", 0.0f32, false, true, well_r)
     } else {
         let _: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "grid_well", well_r)
     }
@@ -2961,7 +2961,7 @@ priv fn rgs_render_grid_screen(
     let base_off_y: f32 = if vr.total_rows < vis_u32 { 0.0f32 } else { vr.offset_y }
 
     let drew_grid_rows: bool = false
-    marrow.UiV2.push_clip(grid_inner)
+    marrow.Ui.push_clip(grid_inner)
     if used_sheet {
         let row_key: u64 = rs_atlas_texture_hash(RsGuiTexture.SpriteGridRow)
         let row_span: u32 = if base_off_y < 0.0f32 { vis_u32 + 1u32 } else { vis_u32 }
@@ -2970,7 +2970,7 @@ priv fn rgs_render_grid_screen(
         while rw_i < row_span {
             let rsy: f32 = kit_vanilla.snap_px(grid_inner.y + base_off_y + rw_i.to_f32() * kit_vanilla.SLOT_SIZE)
             let rdst: marrow.Rect = marrow.rect(grid_inner.x, rsy, 162.0f32, kit_vanilla.SLOT_SIZE)
-            if !marrow.UiV2.sprite(row_key, marrow.rect(0.0f32, 0.0f32, 162.0f32, 18.0f32), rdst, RGS_COL_WHITE) {
+            if !marrow.Ui.sprite(row_key, marrow.rect(0.0f32, 0.0f32, 162.0f32, 18.0f32), rdst, RGS_COL_WHITE) {
                 drew_grid_rows = false
                 break
             }
@@ -3003,7 +3003,7 @@ priv fn rgs_render_grid_screen(
         let (sa, _): (marrow.SlotAction, u64) = rgs_slot_ex(dark, drew_grid_rows, "grid_slot_${idx}", iv, cell_r, false, mut ui_st)
         if is_craftable_zero {
             // Crisp "Craft" badge with hard 1px Mojangles drop shadow.
-            marrow.UiV2.glyph_run(
+            marrow.Ui.glyph_run(
                 "grid_craft_badge_${idx}",
                 "Craft",
                 sx + 1.0f32,
@@ -3027,7 +3027,7 @@ priv fn rgs_render_grid_screen(
         }
         idx += 1u32
     }
-    marrow.UiV2.pop_clip()
+    marrow.Ui.pop_clip()
 
     // Middle variant-specific section.
     let mid_y: f32 = grid_inner.y + view_h + 6.0f32
@@ -3077,9 +3077,9 @@ priv fn rgs_render_grid_screen(
         }
         if used_sheet {
             let arrow_r: marrow.Rect = marrow.rect(px + 95.0f32, grid_inner.y + view_h + 23.0f32, 22.0f32, 15.0f32)
-            let ainter: marrow.Interaction = marrow.UiV2.sense_ex("craft_arrow", marrow.UiRole.Button, "Recipes", 0.0f32, false, true, arrow_r)
+            let ainter: marrow.Interaction = marrow.Ui.sense_ex("craft_arrow", marrow.UiRole.Button, "Recipes", 0.0f32, false, true, arrow_r)
             if ainter.hovered {
-                marrow.UiV2.capture_mouse()
+                marrow.Ui.capture_mouse()
             }
             if ainter.clicked {
                 rgs_set_action(mut act, RsGuiSdkActionKind.OpenJeiCategory, 0i32, 0u64, 0i64, 0u8, 0u8)
@@ -3259,7 +3259,7 @@ priv fn rgs_render_autocraft_preview(
     th: kit_vanilla.VanillaTheme,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "ac_preview_panel", "Autocrafting Preview", 254u16, 200u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -3305,7 +3305,7 @@ priv fn rgs_render_autocraft_preview(
     }
 
     let any_missing: bool = ui_st.preview_has_missing
-    marrow.UiV2.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
+    marrow.Ui.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
     let ri: u64 = 0u64
     while ri < rn {
         let row: RsPreviewRow = ui_st.preview_rows[ri]
@@ -3349,7 +3349,7 @@ priv fn rgs_render_autocraft_preview(
         }
         ri += 1u64
     }
-    marrow.UiV2.pop_clip()
+    marrow.Ui.pop_clip()
 
     // FE cost + Cancel + Start (disabled when any item is missing).
     rgs_label("ac_preview_fe", "FE: ${rs_gui_sdk_format_compact(ui_st.preview_fe_cost)}", px + 8.0f32, py + 174.0f32, dark)
@@ -3382,7 +3382,7 @@ priv fn rgs_render_monitor(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let title: str = if st.active_screen_wireless { "Wireless Autocrafting Monitor" } else { "Autocrafting Monitor" }
     let panel_r: marrow.Rect = rgs_begin_panel(th, "monitor_panel", title, 320u16, 220u16, mut ui_st)
@@ -3409,7 +3409,7 @@ priv fn rgs_render_monitor(
         -1i32
     }
 
-    marrow.UiV2.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
+    marrow.Ui.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
     let ti: u64 = 0u64
     while ti < tn {
         let task: craft.CraftTask = st.world.active_tasks[ti]
@@ -3422,7 +3422,7 @@ priv fn rgs_render_monitor(
                 rgs_solid(rr, RGS_COL_ROW_SEL)
                 rgs_border_1px(rr, RGS_COL_WHITE)
             }
-            let inter: marrow.Interaction = marrow.UiV2.sense_ex("monitor_task_${ti}", marrow.UiRole.Button, "Task #${tid}", 0.0f32, is_sel, true, rr)
+            let inter: marrow.Interaction = marrow.Ui.sense_ex("monitor_task_${ti}", marrow.UiRole.Button, "Task #${tid}", 0.0f32, is_sel, true, rr)
             if inter.clicked {
                 rgs_set_action(mut act, RsGuiSdkActionKind.MonitorSelectTask, ti.to_i32(), task.target_key, tid.to_i64(), 0u8, 0u8)
             }
@@ -3443,7 +3443,7 @@ priv fn rgs_render_monitor(
         }
         ti += 1u64
     }
-    marrow.UiV2.pop_clip()
+    marrow.Ui.pop_clip()
 
     // Cancel & Cancel All buttons.
     let can_cancel: bool = sel >= 0i32 && sel.to_u64() < tn
@@ -3480,7 +3480,7 @@ priv fn rgs_render_monitor(
             ui_st.monitor_node_scroll_y = nns
             rgs_mark_changed(mut act)
         }
-        marrow.UiV2.push_clip(marrow.rect(nwell.x + 1.0f32, nwell.y + 1.0f32, nwell.w - 2.0f32, nwell.h - 2.0f32))
+        marrow.Ui.push_clip(marrow.rect(nwell.x + 1.0f32, nwell.y + 1.0f32, nwell.w - 2.0f32, nwell.h - 2.0f32))
         let cell_idx: u64 = 0u64
         let bi: u64 = 0u64
         while bi < task.buffer.len() {
@@ -3529,7 +3529,7 @@ priv fn rgs_render_monitor(
             cell_idx += 1u64
             si += 1u64
         }
-        marrow.UiV2.pop_clip()
+        marrow.Ui.pop_clip()
     } else {
         rgs_label_col("monitor_empty", "No active tasks", nwell.x + 36.0f32, nwell.y + 78.0f32, if dark { RGS_COL_INK_MUTED_D } else { RGS_COL_INK_DARK }, true)
     }
@@ -3581,7 +3581,7 @@ priv fn rgs_render_controller(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let energy: i64 = 0i64
     let cap: i64 = RS_CONTROLLER_DEFAULT_CAPACITY
@@ -3643,7 +3643,7 @@ priv fn rgs_render_controller(
     if ns != st.controller_scroll_y {
         rgs_mark_changed(mut act)
     }
-    marrow.UiV2.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
+    marrow.Ui.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
     let ri: u64 = 0u64
     while ri < rows.len() {
         let r: RgsEnergyRow = rows[ri]
@@ -3659,7 +3659,7 @@ priv fn rgs_render_controller(
         }
         ri += 1u64
     }
-    marrow.UiV2.pop_clip()
+    marrow.Ui.pop_clip()
 }
 
 // ---------------------------------------------------------------------------
@@ -3671,7 +3671,7 @@ priv fn rgs_render_disk_drive(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let (panel_r, used_sheet): (marrow.Rect, bool) = rgs_begin_panel_sheet(th, "drive_panel", "Disk Drive", .Some(RsAtlasScreen.DiskDrive), 0u16, 196u16, 223u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -3844,7 +3844,7 @@ priv fn rgs_render_disk_interface(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let (panel_r, used_sheet): (marrow.Rect, bool) = rgs_begin_panel_sheet(th, "disk_iface_panel", "Disk Interface", .Some(RsAtlasScreen.DiskInterface), 0u16, 211u16, 211u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -3933,7 +3933,7 @@ priv fn rgs_render_storage_block(
     mut ui_st: RsGuiSdkUiState,
     is_fluid: bool,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_id: str = if is_fluid { "fluid_storage_panel" } else { "item_storage_panel" }
     let title: str = rs_gui_sdk_storage_block_title(ui_st.storage_block_base_id)
@@ -4003,7 +4003,7 @@ priv fn rgs_render_io(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let kind: RsNodeKind = RsNodeKind.Importer
     let rs_mode: u8 = 0u8
@@ -4160,7 +4160,7 @@ priv fn rgs_render_external_storage(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     // Match `rs2_live_slice.json` tree_has `"mod:refinedstorage/rs.ext.panel"`.
     let panel_r: marrow.Rect = rgs_begin_panel(th, "rs.ext.panel", "External Storage", 211u16, 182u16, mut ui_st)
@@ -4236,7 +4236,7 @@ priv fn rgs_render_constructor(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "constructor_panel", "Constructor", 211u16, 152u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4280,7 +4280,7 @@ priv fn rgs_render_destructor(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "destructor_panel", "Destructor", 211u16, 152u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4331,7 +4331,7 @@ priv fn rgs_render_detector(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "detector_panel", "Detector", 196u16, 137u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4391,7 +4391,7 @@ priv fn rgs_render_relay(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "relay_panel", "Relay", 211u16, 178u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4432,7 +4432,7 @@ priv fn rgs_render_security_manager(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let (panel_r, used_sheet): (marrow.Rect, bool) = rgs_begin_panel_sheet(th, "security_panel", "Security Manager", .Some(RsAtlasScreen.SecurityManager), 0u16, 197u16, 174u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4497,7 +4497,7 @@ priv fn rgs_render_security_card(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let title: str = if ui_st.security_card_is_fallback { "Fallback Security Card" } else { "Security Card" }
     let panel_r: marrow.Rect = rgs_begin_panel(th, "security_card_panel", title, 196u16, 178u16, mut ui_st)
@@ -4533,7 +4533,7 @@ priv fn rgs_render_regulator_upgrade(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "regulator_panel", "Regulator Upgrade", 210u16, 198u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4597,7 +4597,7 @@ priv fn rgs_render_network_transmitter(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "net_tx_panel", "Network Transmitter", 211u16, 137u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4658,7 +4658,7 @@ priv fn rgs_render_wireless_transmitter(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "wireless_tx_panel", "Wireless Transmitter", 211u16, 137u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4687,7 +4687,7 @@ priv fn rgs_render_autocrafter(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     // Match `rs2_live_slice.json` tree_has `"mod:refinedstorage/rs.crf.panel"`.
     let panel_r: marrow.Rect = rgs_begin_panel(th, "rs.crf.panel", "Autocrafter", 211u16, 173u16, mut ui_st)
@@ -4734,7 +4734,7 @@ priv fn rgs_render_autocrafter_manager(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let panel_r: marrow.Rect = rgs_begin_panel(th, "acm_panel", "Autocrafter Manager", 193u16, 220u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4775,7 +4775,7 @@ priv fn rgs_render_autocrafter_manager(
         rgs_mark_changed(mut act)
     }
 
-    marrow.UiV2.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
+    marrow.Ui.push_clip(marrow.rect(well_r.x + 1.0f32, well_r.y + 1.0f32, well_r.w - 2.0f32, well_r.h - 2.0f32))
     let gi: u64 = 0u64
     while gi < gn {
         let gidx: u64 = if acm.filtered.len() > 0u64 { acm.filtered[gi].to_u64() } else { gi }
@@ -4799,7 +4799,7 @@ priv fn rgs_render_autocrafter_manager(
     if gn == 0u64 {
         rgs_label_col("acm_empty", "No autocrafters", well_r.x + 42.0f32, well_r.y + 40.0f32, if dark { RGS_COL_INK_MUTED_D } else { RGS_COL_INK_DARK }, true)
     }
-    marrow.UiV2.pop_clip()
+    marrow.Ui.pop_clip()
 
     let (ps, pc): (i32, u8) = rgs_draw_state_player_inv(dark, st, px + 8.0f32, py + 137.0f32, mut ui_st)
     if ps >= 0i32 { rgs_set_action(mut act, RsGuiSdkActionKind.PlayerSlotClick, ps, 0u64, 0i64, pc, 0u8) }
@@ -4810,7 +4810,7 @@ priv fn rgs_render_storage_monitor(
     st: RsLiveState,
     mut ui_st: RsGuiSdkUiState,
     mut act: RsGuiSdkAction,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let dark: bool = rgs_is_dark(th)
     let (panel_r, used_sheet): (marrow.Rect, bool) = rgs_begin_panel_sheet(th, "stor_mon_panel", "Storage Monitor", .Some(RsAtlasScreen.StorageMonitor), 0u16, 196u16, 137u16, mut ui_st)
     let px: f32 = panel_r.x
@@ -4899,11 +4899,11 @@ pub fn rs_gui_sdk_active_screen_id(st: RsLiveState, ui_st: RsGuiSdkUiState) -> u
     rs_active_screen_full_id(st).to_u16()
 }
 
-/// Renders whichever Refined Storage screen or overlay is currently active onto `marrow.UiV2`.
+/// Renders whichever Refined Storage screen or overlay is currently active onto `marrow.Ui`.
 ///
-/// Emits zero `marrow.UiV2` calls when both `ui_st.overlay` and `st.active_screen` are `.None`.
+/// Emits zero `marrow.Ui` calls when both `ui_st.overlay` and `st.active_screen` are `.None`.
 /// Returns a compact `@derive(Copy, Eq)` `RsGuiSdkAction` (`<= 64` bytes).
-pub fn rs_gui_sdk_render(st: RsLiveState, mut ui_st: RsGuiSdkUiState) -> RsGuiSdkAction needs { marrow.UiV2 } {
+pub fn rs_gui_sdk_render(st: RsLiveState, mut ui_st: RsGuiSdkUiState) -> RsGuiSdkAction needs { marrow.Ui } {
     ui_st.last_emitted_slots = 0u32
     ui_st.pending_jei_category = ""
     ui_st.pending_close_screen = false
@@ -6128,7 +6128,7 @@ pub fn rs_gui_sdk_apply_action(
 
 /// Convenience helper: syncs grid deltas when needed, renders via `rs_gui_sdk_render`, and
 /// applies any emitted `RsGuiSdkAction`, returning an `RsActiveSdkRenderResult`.
-pub fn rs_gui_sdk_frame(mut st: RsLiveState, mut ui_st: RsGuiSdkUiState) -> RsActiveSdkRenderResult needs { marrow.UiV2 } {
+pub fn rs_gui_sdk_frame(mut st: RsLiveState, mut ui_st: RsGuiSdkUiState) -> RsActiveSdkRenderResult needs { marrow.Ui } {
     if ui_st.overlay == RsGuiSdkOverlay.None && st.active_screen == RsActiveScreen.Grid {
         rs_gui_sdk_sync_grid_from_storage(mut st)
     }

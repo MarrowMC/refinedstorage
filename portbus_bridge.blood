@@ -30,7 +30,7 @@ pub const RS_PORTBUS_VANILLA_SCAN_SLOTS: u16 = 54u16
 pub const RS_MTLV_TAG_PORTBUS_RAW_STOCK: u16 = 28u16
 
 /// Encoded byte width of one persisted `PortBus` raw wire stock record:
-/// `key_bits: u64`, `raw_hash: u64`, `raw_meta: u32`, `amount: i64` (all LE), and `domain: u8`.
+/// `key_bits: u64`, `raw_hash: u64`, `raw_meta: u32`, `amount: i64` (all LE), and `domain: u64`.
 pub const RS_PORTBUS_RAW_STOCK_ENTRY_BYTES: u64 = 29u64
 
 /// Maximum number of persisted `PortBus` raw wire stock records accepted by encode and decode.
@@ -54,7 +54,7 @@ pub struct RsPortBusEndpoint {
     /// Registered `PortBus` face (`RS_PORT_ENDPOINT_FACE` for un-sided endpoints).
     pub face: u8
     /// Resource transfer domain (`marrow.PORT_DOMAIN_*`).
-    pub domain: u8
+    pub domain: u64
     /// Transfer access bitmask (`marrow.PORT_ACCESS_*`).
     pub access: u8
     /// Internal owning node category (`RPB_KIND_CONTROLLER` or `RPB_KIND_INTERFACE`).
@@ -179,7 +179,7 @@ priv struct RsCrafterSent {
 @derive(Copy, Eq)
 priv struct RsRawWireStock {
     pub key_bits: u64
-    pub domain: u8
+    pub domain: u64
     pub raw_hash: u64
     pub raw_meta: u32
     pub amount: i64
@@ -262,7 +262,7 @@ pub fn RsPortBusSync.raw_stock_count(sync: RsPortBusSync) -> u64 {
 
 /// Returns the `(key_bits, raw_hash, raw_meta, domain)` tuple for tracked raw wire stock entry
 /// `idx`, or `.None` when out of bounds.
-pub fn RsPortBusSync.raw_stock_at(sync: RsPortBusSync, idx: u64) -> Option<(u64, u64, u32, u8)> {
+pub fn RsPortBusSync.raw_stock_at(sync: RsPortBusSync, idx: u64) -> Option<(u64, u64, u32, u64)> {
     if idx >= sync.raw_stock.len() {
         return .None
     }
@@ -270,7 +270,7 @@ pub fn RsPortBusSync.raw_stock_at(sync: RsPortBusSync, idx: u64) -> Option<(u64,
     .Some((e.key_bits, e.raw_hash, e.raw_meta, e.domain))
 }
 
-priv fn rpb_resolve_vanilla_stack(sh: marrow.StackHandle) -> Option<(resource.ResourceKey, u8, u64, u32)> {
+priv fn rpb_resolve_vanilla_stack(sh: marrow.StackHandle) -> Option<(resource.ResourceKey, u64, u64, u32)> {
     if marrow.stack_handle_is_empty(sh) || sh.key.bits == 0u64 {
         return .None
     }
@@ -378,7 +378,7 @@ priv fn rpb_controller_remaining(nodes: RsNodePool, ci: u64) -> i64 {
     if cap > cur { cap - cur } else { 0i64 }
 }
 
-priv fn rpb_domain_for_key(key: resource.ResourceKey) -> Option<u8> {
+priv fn rpb_domain_for_key(key: resource.ResourceKey) -> Option<u64> {
     match resource.key_kind(key) {
         .Some(.Item) => .Some(marrow.PORT_DOMAIN_ITEM),
         .Some(.Fluid) => .Some(marrow.PORT_DOMAIN_FLUID),
@@ -386,7 +386,7 @@ priv fn rpb_domain_for_key(key: resource.ResourceKey) -> Option<u8> {
     }
 }
 
-priv fn rpb_canonical_kind_for_domain(domain: u8) -> Option<u8> {
+priv fn rpb_canonical_kind_for_domain(domain: u64) -> Option<u8> {
     if domain == marrow.PORT_DOMAIN_ITEM {
         .Some(content.RES_KIND_ITEM)
     } else if domain == marrow.PORT_DOMAIN_FLUID {
@@ -396,7 +396,7 @@ priv fn rpb_canonical_kind_for_domain(domain: u8) -> Option<u8> {
     }
 }
 
-priv fn rpb_key_from_port_domain(resource_hash: u64, meta_id: u32, domain: u8) -> Option<resource.ResourceKey> {
+priv fn rpb_key_from_port_domain(resource_hash: u64, meta_id: u32, domain: u64) -> Option<resource.ResourceKey> {
     if resource_hash == 0u64 {
         return .None
     }
@@ -484,7 +484,7 @@ pub fn rs_encode_portbus_raw_stock(sync: RsPortBusSync) -> Vec<u8> fails { save.
             wire.put_u64_le(mut buf.view_of_mut(), off + 8u64, e.raw_hash)
             wire.put_u32_le(mut buf.view_of_mut(), off + 16u64, e.raw_meta)
             wire.put_i64_le(mut buf.view_of_mut(), off + 20u64, e.amount)
-            buf[off + 28u64] = e.domain
+            buf[off + 28u64] = (e.domain & 0xFFu64).to_u8()
             out_i += 1u64
         }
         i += 1u64
@@ -520,7 +520,7 @@ pub fn rs_decode_portbus_raw_stock(raw: [u8], mut sync: RsPortBusSync) -> u32 fa
             raw_hash: wire.get_u64_le(raw, off + 8u64)
             raw_meta: wire.get_u32_le(raw, off + 16u64)
             amount: wire.get_i64_le(raw, off + 20u64)
-            domain: raw[off + 28u64]
+            domain: raw[off + 28u64].to_u64()
         }
         if !rpb_raw_stock_entry_valid(e) {
             fail save.SaveError.BadHeader
@@ -565,7 +565,7 @@ priv fn rpb_raw_stock_remove_at(mut sync: RsPortBusSync, idx: u64) {
     }
     let _dropped: RsRawWireStock = sync.raw_stock.pop() ?? RsRawWireStock {
         key_bits: 0u64
-        domain: 0u8
+        domain: 0u64
         raw_hash: 0u64
         raw_meta: 0u32
         amount: 0i64
@@ -575,7 +575,7 @@ priv fn rpb_raw_stock_remove_at(mut sync: RsPortBusSync, idx: u64) {
 priv fn rpb_record_raw_stock(
     mut sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     raw_hash: u64,
     raw_meta: u32,
     amount: i64,
@@ -608,7 +608,7 @@ priv fn rpb_record_raw_stock(
 priv fn rpb_consume_raw_stock(
     mut sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     raw_hash: u64,
     raw_meta: u32,
     amount: i64,
@@ -635,7 +635,7 @@ priv fn rpb_consume_raw_stock(
     }
 }
 
-priv fn rpb_raw_stock_sum(sync: RsPortBusSync, key_bits: u64, domain: u8) -> i64 {
+priv fn rpb_raw_stock_sum(sync: RsPortBusSync, key_bits: u64, domain: u64) -> i64 {
     let total: i64 = 0i64
     let i: u64 = 0u64
     while i < sync.raw_stock.len() {
@@ -651,7 +651,7 @@ priv fn rpb_raw_stock_sum(sync: RsPortBusSync, key_bits: u64, domain: u8) -> i64
 priv fn rpb_raw_stock_of(
     sync: RsPortBusSync,
     key_bits: u64,
-    domain: u8,
+    domain: u64,
     raw_hash: u64,
     raw_meta: u32,
 ) -> i64 {
@@ -680,7 +680,7 @@ priv fn rpb_total_disk_stock(net: storage.StorageNetwork, key: resource.Resource
     total
 }
 
-priv fn rpb_ext_state_entry(sync: RsPortBusSync, ei: u64, domain: u8) -> (u64, u64, u32, i64) {
+priv fn rpb_ext_state_entry(sync: RsPortBusSync, ei: u64, domain: u64) -> (u64, u64, u32, i64) {
     if !sync.ext_states[ei].bound {
         return (0u64, 0u64, 0u32, 0i64)
     }
@@ -701,7 +701,7 @@ priv fn rpb_ext_state_entry(sync: RsPortBusSync, ei: u64, domain: u8) -> (u64, u
     }
 }
 
-priv fn rpb_ext_synced_sum(sync: RsPortBusSync, key_bits: u64, domain: u8) -> i64 {
+priv fn rpb_ext_synced_sum(sync: RsPortBusSync, key_bits: u64, domain: u64) -> i64 {
     let total: i64 = 0i64
     let ei: u64 = 0u64
     while ei < sync.ext_states.len() {
@@ -714,7 +714,7 @@ priv fn rpb_ext_synced_sum(sync: RsPortBusSync, key_bits: u64, domain: u8) -> i6
     total
 }
 
-priv fn rpb_ext_has_raw(sync: RsPortBusSync, key: resource.ResourceKey, domain: u8) -> bool {
+priv fn rpb_ext_has_raw(sync: RsPortBusSync, key: resource.ResourceKey, domain: u64) -> bool {
     let ei: u64 = 0u64
     while ei < sync.ext_states.len() {
         let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
@@ -729,7 +729,7 @@ priv fn rpb_ext_has_raw(sync: RsPortBusSync, key: resource.ResourceKey, domain: 
 priv fn rpb_ext_wire_of(
     sync: RsPortBusSync,
     key_bits: u64,
-    domain: u8,
+    domain: u64,
     wire_hash: u64,
     wire_meta: u32,
 ) -> i64 {
@@ -748,7 +748,7 @@ priv fn rpb_ext_wire_of(
 priv fn rpb_ext_has_other_wire(
     sync: RsPortBusSync,
     key_bits: u64,
-    domain: u8,
+    domain: u64,
     wire_hash: u64,
     wire_meta: u32,
 ) -> bool {
@@ -767,7 +767,7 @@ priv fn rpb_find_ext_state_for_sid(
     w: RsWorld,
     sync: RsPortBusSync,
     sid: u32,
-    domain: u8,
+    domain: u64,
 ) -> Option<u64> {
     if sid == RS_NO_PAYLOAD {
         return .None
@@ -791,7 +791,7 @@ priv fn rpb_first_ext_raw_in_order(
     w: RsWorld,
     sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
 ) -> Option<(u64, u32, i64)> {
     let use_lowest: bool = match w.storage.extract_policy {
         .LowestPriorityFirst => true,
@@ -848,7 +848,7 @@ priv fn rpb_reconcile_raw_stock_key(
     w: RsWorld,
     mut sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
 ) -> i64 {
     let total_net: i64 = storage.StorageNetwork.get(w.storage, key)
     let ext_sum: i64 = rpb_ext_synced_sum(sync, key.bits, domain)
@@ -880,7 +880,7 @@ priv fn rpb_plan_wire_insert(
     w: RsWorld,
     mut sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     pv: marrow.PortView,
     want: i64,
     include_ext: bool,
@@ -958,7 +958,7 @@ priv fn rpb_mask_ext_sources(
     mut w: RsWorld,
     sync: RsPortBusSync,
     key_bits: u64,
-    domain: u8,
+    domain: u64,
     wire_hash: u64,
     wire_meta: u32,
     mask_all: bool,
@@ -1024,7 +1024,7 @@ priv fn rpb_internal_wire_budget(
     w: RsWorld,
     sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     wire_hash: u64,
     wire_meta: u32,
 ) -> (i64, bool, i64) {
@@ -1047,7 +1047,7 @@ priv fn rpb_sim_extract_for_wire(
     mut w: RsWorld,
     sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     wire_hash: u64,
     wire_meta: u32,
     amount: i64,
@@ -1098,7 +1098,7 @@ priv fn rpb_insert_or_overflow_raw(
     mut w: RsWorld,
     mut sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     raw_hash: u64,
     raw_meta: u32,
     amount: i64,
@@ -1130,7 +1130,7 @@ priv fn rpb_iface_buffer_count(w: RsWorld, ifi: u64, key: resource.ResourceKey) 
 }
 
 
-priv fn rpb_query_self(dim: i32, x: i32, y: i32, z: i32, domain: u8) -> marrow.PortView needs { marrow.WorldRead } {
+priv fn rpb_query_self(dim: i32, x: i32, y: i32, z: i32, domain: u64) -> marrow.PortView needs { marrow.WorldRead } {
     let origin: world_pool.DimPos = world_pool.DimPos.new(dim, x, y, z)
     let f: u8 = 0u8
     while f < world_pool.FACE_COUNT {
@@ -1260,7 +1260,7 @@ priv fn rpb_trigger_autocraft_if_needed(
     }
 }
 
-priv fn rpb_record_void(mut stats: RsPortBusTickStats, domain: u8, amount: i64) {
+priv fn rpb_record_void(mut stats: RsPortBusTickStats, domain: u64, amount: i64) {
     if amount <= 0i64 {
         return
     }
@@ -1271,7 +1271,7 @@ priv fn rpb_record_void(mut stats: RsPortBusTickStats, domain: u8, amount: i64) 
     }
 }
 
-priv fn rpb_record_import(mut stats: RsPortBusTickStats, domain: u8, amount: i64) {
+priv fn rpb_record_import(mut stats: RsPortBusTickStats, domain: u64, amount: i64) {
     if amount <= 0i64 {
         return
     }
@@ -1282,7 +1282,7 @@ priv fn rpb_record_import(mut stats: RsPortBusTickStats, domain: u8, amount: i64
     }
 }
 
-priv fn rpb_record_export(mut stats: RsPortBusTickStats, domain: u8, amount: i64) {
+priv fn rpb_record_export(mut stats: RsPortBusTickStats, domain: u64, amount: i64) {
     if amount <= 0i64 {
         return
     }
@@ -1296,7 +1296,7 @@ priv fn rpb_record_export(mut stats: RsPortBusTickStats, domain: u8, amount: i64
 priv fn rpb_find_registered_by_node_domain(
     registered: [RsPortBusEndpoint],
     node_id: u32,
-    domain: u8,
+    domain: u64,
 ) -> Option<u64> {
     let i: u64 = 0u64
     while i < registered.len() {
@@ -1584,7 +1584,7 @@ pub fn rs_unregister_all_portbus_endpoints(
 priv fn rpb_update_registered_cap(
     mut sync: RsPortBusSync,
     node_id: u32,
-    domain: u8,
+    domain: u64,
     capacity: i64,
 ) {
     if rpb_find_registered_by_node_domain(sync.registered.view_of(), node_id, domain) is .Some(idx) {
@@ -2422,7 +2422,7 @@ priv fn rpb_extract_for_wire(
     mut w: RsWorld,
     mut sync: RsPortBusSync,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     wire_hash: u64,
     wire_meta: u32,
     amount: i64,
@@ -2744,7 +2744,7 @@ priv fn rpb_close_ext_sources_of_others(
     mut w: RsWorld,
     sync: RsPortBusSync,
     key_bits: u64,
-    domain: u8,
+    domain: u64,
 ) -> Vec<(u64, u8)> {
     let closed: Vec<(u64, u8)> = Vec.new<(u64, u8)>()
     let si: u64 = 0u64
@@ -2772,7 +2772,7 @@ priv fn rpb_import_from_port_domain(
     up: UpgradeSet,
     np: world_pool.DimPos,
     nv: marrow.PortView,
-    domain: u8,
+    domain: u64,
     budget: i64,
     mut stats: RsPortBusTickStats,
 ) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
@@ -3450,7 +3450,7 @@ priv fn rpb_iface_take_export_stock(
     mut sync: RsPortBusSync,
     ifi: u64,
     key: resource.ResourceKey,
-    domain: u8,
+    domain: u64,
     wire_hash: u64,
     wire_meta: u32,
     want: i64,
@@ -3530,7 +3530,7 @@ priv fn rpb_iface_pick_next_export(
     w: RsWorld,
     ifi: u64,
     cfg: [Option<resource.ResourceStack>; 9],
-    domain: u8,
+    domain: u64,
     last_slot: u8,
 ) -> Option<(u8, resource.ResourceKey)> {
     let start: u64 = if last_slot == RPB_NO_SLOT || last_slot.to_u64() >= RS_INTERFACE_SLOTS {
@@ -3708,7 +3708,7 @@ priv fn rpb_step_interface_domain(
     z: i32,
     up: UpgradeSet,
     cfg: [Option<resource.ResourceStack>; 9],
-    domain: u8,
+    domain: u64,
     staged_hash_in: u64,
     staged_meta_in: u32,
     staged_amt_in: i64,

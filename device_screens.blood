@@ -1,6 +1,6 @@
 namespace refinedstorage
 
-// Interactive `storage.ContainerSession` + `net.SyncSchema` + `needs { marrow.UiV2 }`
+// Interactive `storage.ContainerSession` + `net.SyncSchema` + `needs { marrow.Ui }`
 // implementations for the 10 remaining Refined Storage 2 device screens:
 //   1. Detector            (211 x 137)
 //   2. Relay               (211 x 137)
@@ -601,7 +601,7 @@ pub fn rs_device_apply_block_click(
 }
 
 // ---------------------------------------------------------------------------
-// Shared Render Result & Minecraft-Native `UiV2` Helpers (`radius_px = 0`)
+// Shared Render Result & Minecraft-Native `Ui` Helpers (`radius_px = 0`)
 // ---------------------------------------------------------------------------
 
 /// Per-frame interaction summary returned by every `render_*_screen` function.
@@ -636,7 +636,7 @@ priv fn rds_solid_style(rgba: u32) -> marrow.SurfaceStyle {
     }
 }
 
-priv fn rds_fill_px(x: f32, y: f32, w: f32, h: f32, rgba: u32) needs { marrow.UiV2 } {
+priv fn rds_fill_px(x: f32, y: f32, w: f32, h: f32, rgba: u32) needs { marrow.Ui } {
     if !(w > 0.0f32) || !(h > 0.0f32) {
         return
     }
@@ -646,10 +646,10 @@ priv fn rds_fill_px(x: f32, y: f32, w: f32, h: f32, rgba: u32) needs { marrow.Ui
         kit_vanilla.snap_px(w),
         kit_vanilla.snap_px(h),
     )
-    marrow.UiV2.surface(r, rds_solid_style(rgba))
+    marrow.Ui.surface(r, rds_solid_style(rgba))
 }
 
-priv fn rds_bevel_well(x: f32, y: f32, w: f32, h: f32, fill: u32) needs { marrow.UiV2 } {
+priv fn rds_bevel_well(x: f32, y: f32, w: f32, h: f32, fill: u32) needs { marrow.Ui } {
     let sx: f32 = kit_vanilla.snap_px(x)
     let sy: f32 = kit_vanilla.snap_px(y)
     let sw: f32 = kit_vanilla.snap_px(w)
@@ -661,14 +661,14 @@ priv fn rds_bevel_well(x: f32, y: f32, w: f32, h: f32, fill: u32) needs { marrow
     rds_fill_px(sx + 1.0f32, sy + 1.0f32, sw - 2.0f32, sh - 2.0f32, fill)
 }
 
-priv fn rds_led_sdk(id: str, label: str, x: f32, y: f32, w: f32, h: f32, color: u32) needs { marrow.UiV2 } {
+priv fn rds_led_sdk(id: str, label: str, x: f32, y: f32, w: f32, h: f32, color: u32) needs { marrow.Ui } {
     let sx: f32 = kit_vanilla.snap_px(x)
     let sy: f32 = kit_vanilla.snap_px(y)
     let sw: f32 = kit_vanilla.snap_px(w)
     let sh: f32 = kit_vanilla.snap_px(h)
     rds_fill_px(sx, sy, sw, sh, RDS_COL_BORDER_DARK)
     rds_fill_px(sx + 1.0f32, sy + 1.0f32, sw - 2.0f32, sh - 2.0f32, color)
-    let _: marrow.Interaction = marrow.UiV2.sense(id, marrow.UiRole.Text, label, marrow.rect(sx, sy, sw, sh))
+    let _: marrow.Interaction = marrow.Ui.sense(id, marrow.UiRole.Text, label, marrow.rect(sx, sy, sw, sh))
 }
 
 priv fn rds_text_box_sdk(
@@ -680,7 +680,7 @@ priv fn rds_text_box_sdk(
     y: f32,
     w: f32,
     h: f32,
-) -> marrow.InputResult needs { marrow.UiV2 } {
+) -> marrow.InputResult needs { marrow.Ui } {
     rgs_text_box(id, val, placeholder, max_bytes, marrow.rect(x, y, w, h), false, 0u32, false)
 }
 
@@ -690,8 +690,8 @@ priv fn rds_begin_panel(
     title: str,
     w: u16,
     h: u16,
-) -> (f32, f32) needs { marrow.UiV2 } {
-    let (vw, vh): (f32, f32) = marrow.UiV2.viewport()
+) -> (f32, f32) needs { marrow.Ui } {
+    let (vw, vh): (f32, f32) = marrow.Ui.viewport()
     let vwi: i32 = rgs_safe_viewport_dim(vw, 427i32)
     let vhi: i32 = rgs_safe_viewport_dim(vh, 240i32)
     rgs_draw_backdrop(vwi.to_f32(), vhi.to_f32())
@@ -700,7 +700,7 @@ priv fn rds_begin_panel(
     let oy: f32 = cy.to_f32()
     let pr: marrow.Rect = marrow.rect(ox, oy, w.to_f32(), h.to_f32())
     kit_vanilla.container_panel_sdk(th, id, title, pr)
-    marrow.UiV2.r#region(RDS_COL_PANEL_REGION, pr, true)
+    marrow.Ui.r#region(RDS_COL_PANEL_REGION, pr, true)
     (ox, oy)
 }
 
@@ -726,7 +726,7 @@ priv fn rds_render_slot(
     oy: f32,
     extra_flags: u8,
     mut res: RsDeviceRenderResult,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let idx: u64 = slot_id.to_u64()
     if idx >= sess.defs.len() || idx >= sess.slots.len() {
         return
@@ -763,7 +763,7 @@ priv fn rds_render_slot_range(
     oy: f32,
     extra_flags: u8,
     mut res: RsDeviceRenderResult,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let i: u16 = 0u16
     while i < count {
         rds_render_slot(th, prefix, sess, start + i, ox, oy, extra_flags, mut res)
@@ -788,7 +788,7 @@ priv fn rds_render_redstone_side(
     row: u32,
     cur: RedstoneMode,
 ) -> (RedstoneMode, bool) needs {
-    marrow.UiV2
+    marrow.Ui
 } {
     let r: marrow.Rect = rds_side_rect(ox, oy, row)
     let cur_u8: u8 = redstone_mode_to_u8(cur)
@@ -806,7 +806,7 @@ priv fn rds_render_toggle_side(
     oy: f32,
     row: u32,
     cur: bool,
-) -> (bool, bool) needs { marrow.UiV2 } {
+) -> (bool, bool) needs { marrow.Ui } {
     let r: marrow.Rect = rds_side_rect(ox, oy, row)
     let lbl: str = if cur { label_on } else { label_off }
     if rgs_button(th, id, lbl, true, r) {
@@ -1013,7 +1013,7 @@ pub struct RsDetectorState {
     pub mode: DetectorMode
     /// Numeric threshold compared against `net_count`.
     pub threshold: i64
-    /// Editable ASCII text buffer mirrored to the threshold `UiV2.text_edit`.
+    /// Editable ASCII text buffer mirrored to the threshold `Ui.text_edit`.
     pub threshold_text: str
     /// `true` for exact metadata match, `false` for fuzzy match.
     pub exact_mode: bool
@@ -1207,12 +1207,12 @@ pub fn rs_detector_from_config(cfg: RsDeviceConfig, mut st: RsDetectorState) {
     st.filter_key = rds_sanitize_key(cfg.filters[0u64])
 }
 
-/// Renders the interactive `DetectorScreen` (`211 x 137`) via `marrow.UiV2`.
+/// Renders the interactive `DetectorScreen` (`211 x 137`) via `marrow.Ui`.
 pub fn render_detector_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsDetectorState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.det.panel", "Detector", RS_DEV_STD_W, RS_DEV_COMPACT_H)
 
@@ -1500,12 +1500,12 @@ pub fn rs_relay_from_config(
     rds_write_session_filters(cfg, 0u16, 9u16, mut sess)
 }
 
-/// Renders the interactive `RelayScreen` (`211 x 137`) via `marrow.UiV2`.
+/// Renders the interactive `RelayScreen` (`211 x 137`) via `marrow.Ui`.
 pub fn render_relay_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsRelayState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.rel.panel", "Relay", RS_DEV_STD_W, RS_DEV_COMPACT_H)
 
@@ -1832,12 +1832,12 @@ pub fn rs_constructor_from_config(cfg: RsDeviceConfig, mut st: RsConstructorStat
     }
 }
 
-/// Renders the interactive `ConstructorScreen` (`211 x 137`) via `marrow.UiV2`.
+/// Renders the interactive `ConstructorScreen` (`211 x 137`) via `marrow.Ui`.
 pub fn render_constructor_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsConstructorState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.con.panel", "Constructor", RS_DEV_STD_W, RS_DEV_COMPACT_H)
 
@@ -2131,12 +2131,12 @@ pub fn rs_destructor_from_config(
     rds_write_session_filters(cfg, 0u16, 9u16, mut sess)
 }
 
-/// Renders the interactive `DestructorScreen` (`211 x 137`) via `marrow.UiV2`.
+/// Renders the interactive `DestructorScreen` (`211 x 137`) via `marrow.Ui`.
 pub fn render_destructor_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsDestructorState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.dst.panel", "Destructor", RS_DEV_STD_W, RS_DEV_COMPACT_H)
 
@@ -2206,7 +2206,7 @@ pub struct RsExternalStorageState {
     pub redstone_mode: RedstoneMode
     /// Mount priority (`-999..=999`).
     pub priority: i32
-    /// Editable ASCII priority string mirrored to `UiV2.text_edit`.
+    /// Editable ASCII priority string mirrored to `Ui.text_edit`.
     pub priority_text: str
     /// Access policy (`storage.ACCESS_*`).
     pub access_mode: u8
@@ -2428,12 +2428,12 @@ pub fn rs_external_storage_from_config(
     rds_write_session_filters(cfg, 0u16, RS_EXT_STORAGE_FILTER_SLOTS, mut sess)
 }
 
-/// Renders the interactive `ExternalStorageScreen` (`211 x 182`) via `marrow.UiV2`.
+/// Renders the interactive `ExternalStorageScreen` (`211 x 182`) via `marrow.Ui`.
 pub fn render_external_storage_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsExternalStorageState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.ext.panel", "External Storage", RS_DEV_STD_W, RS_DEV_EXT_STORAGE_H)
 
@@ -2904,12 +2904,12 @@ pub fn rs_crafter_from_config(cfg: RsDeviceConfig, mut st: RsCrafterState) {
     st.visible = cfg.visible_in_manager
 }
 
-/// Renders the interactive `CrafterScreen` (`211 x 173`) via `marrow.UiV2`.
+/// Renders the interactive `CrafterScreen` (`211 x 173`) via `marrow.Ui`.
 pub fn render_crafter_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsCrafterState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let title: str = if st.custom_name.len() > 0u64 { st.custom_name.clone() } else { "Crafter" }
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.crf.panel", title, RS_DEV_STD_W, RS_DEV_CRAFTER_H)
@@ -3322,12 +3322,12 @@ pub fn apply_acm_c2s_action(act: net.SyncAction, h: AutocrafterManagerSync, mut 
     false
 }
 
-/// Renders the interactive `AutocrafterManagerScreen` (`193 x 220`) via `marrow.UiV2`.
+/// Renders the interactive `AutocrafterManagerScreen` (`193 x 220`) via `marrow.Ui`.
 pub fn render_autocrafter_manager_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsAutocrafterManagerState,
     mut sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.acm.panel", "Crafters", RS_DEV_GRID_W, RS_DEV_ACM_H)
 
@@ -3551,12 +3551,12 @@ pub fn apply_wireless_tx_c2s_action(act: net.SyncAction, h: WirelessTxSync, mut 
     false
 }
 
-/// Renders the interactive `WirelessTransmitterScreen` (`211 x 137`) via `marrow.UiV2`.
+/// Renders the interactive `WirelessTransmitterScreen` (`211 x 137`) via `marrow.Ui`.
 pub fn render_wireless_tx_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsWirelessTxState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.wtx.panel", "Wireless Transmitter", RS_DEV_STD_W, RS_DEV_COMPACT_H)
 
@@ -3855,12 +3855,12 @@ pub fn apply_network_tx_c2s_action(act: net.SyncAction, h: NetworkTxSync, mut st
     false
 }
 
-/// Renders the interactive `NetworkTransmitterScreen` (`211 x 137`) via `marrow.UiV2`.
+/// Renders the interactive `NetworkTransmitterScreen` (`211 x 137`) via `marrow.Ui`.
 pub fn render_network_tx_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsNetworkTxState,
     sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.ntx.panel", "Network Transmitter", RS_DEV_STD_W, RS_DEV_COMPACT_H)
 
@@ -4413,12 +4413,12 @@ pub fn apply_portable_grid_c2s_action(act: net.SyncAction, h: PortableGridSync, 
     false
 }
 
-/// Renders the interactive `PortableGridScreen` (`193 x 208`) via `marrow.UiV2`.
+/// Renders the interactive `PortableGridScreen` (`193 x 208`) via `marrow.Ui`.
 pub fn render_portable_grid_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: RsPortableGridState,
     mut sess: storage.ContainerSession,
-) -> RsDeviceRenderResult needs { marrow.UiV2 } {
+) -> RsDeviceRenderResult needs { marrow.Ui } {
     let res: RsDeviceRenderResult = rds_result_empty()
     let (ox, oy): (f32, f32) = rds_begin_panel(th, "rs.pg.panel", "Portable Grid", RS_DEV_GRID_W, RS_DEV_PORTABLE_H)
 

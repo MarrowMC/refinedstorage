@@ -6,8 +6,8 @@ namespace refinedstorage
 // (`rs_emit_cable_node_v32`, `rs_emit_disk_drive_bays_v32`, `rs_emit_disk_interface_bays_v32`,
 // `rs_emit_disk_cartridge_v32`, `rs_emit_storage_monitor_overlay_v32`) plus Wireless
 // Transmitter glow and Controller
-// energy-type LED overlays to `marrow.GpuV2.mesh_upload_v32`,
-// `marrow.GpuV2.mesh_unregister`, and `marrow.GpuV2.mesh_draw_instanced`.
+// energy-type LED overlays to `marrow.Gpu.mesh_upload_v32`,
+// `marrow.Gpu.mesh_unregister`, and `marrow.Gpu.mesh_draw_instanced`.
 //
 // Keeps `caps: []` in `package.blood` and zero global mutable state. Each node mesh is
 // cached by `(id, connect_mask, active, cover_mask, led_state)` plus kind, dye, facing,
@@ -495,9 +495,9 @@ pub struct RsCachedNodeMesh {
     pub key: RsRenderNodeKey
     /// Per-node monotonic rebuild generation counter (`>= 1` once built).
     pub generation: u64
-    /// Deterministic non-zero XXH64 hash passed to `marrow.GpuV2.mesh_upload_v32` (`0` if empty).
+    /// Deterministic non-zero XXH64 hash passed to `marrow.Gpu.mesh_upload_v32` (`0` if empty).
     pub asset_hash: u64
-    /// Dense GPU mesh handle returned by `marrow.GpuV2.mesh_upload_v32` (`0` if empty/refused).
+    /// Dense GPU mesh handle returned by `marrow.Gpu.mesh_upload_v32` (`0` if empty/refused).
     pub mesh_id: u32
     /// Number of outward-facing quads stored in `verts` / `indices`.
     pub quad_count: u32
@@ -520,13 +520,13 @@ pub struct RsRenderStats {
     pub visited_nodes: u32
     /// Total `marrow.MeshInstance` records submitted across all draw calls.
     pub submitted_instances: u32
-    /// Number of `marrow.GpuV2.mesh_draw_instanced` batches issued (one per active `mesh_id`).
+    /// Number of `marrow.Gpu.mesh_draw_instanced` batches issued (one per active `mesh_id`).
     pub draw_calls: u32
     /// Number of visible nodes rebuilt into `Vertex32Builder` on cache miss or key change.
     pub rebuilt_nodes: u32
     /// Number of visible nodes served directly from cache with zero rebuild.
     pub cache_hits: u32
-    /// Number of distinct `asset_hash` values newly uploaded via `GpuV2.mesh_upload_v32`.
+    /// Number of distinct `asset_hash` values newly uploaded via `Gpu.mesh_upload_v32`.
     pub registered_meshes: u32
     /// Number of alive supported nodes in `cam.dim` culled by `max_dist` squared.
     pub culled_distance: u32
@@ -563,7 +563,7 @@ pub struct RsRenderCache {
     pub entries: Vec<RsCachedNodeMesh>
     /// Cumulative count of node mesh rebuilds across all frames.
     pub total_rebuilds: u64
-    /// Cumulative count of unique `GpuV2.mesh_upload_v32` uploads across all frames.
+    /// Cumulative count of unique `Gpu.mesh_upload_v32` uploads across all frames.
     pub total_registrations: u64
     /// Cumulative count of cache hits across all frames.
     pub total_hits: u64
@@ -690,7 +690,7 @@ priv fn rrl_release_if_unused(
     mut cache: RsRenderCache,
     asset_hash: u64,
     mesh_id: u32,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     if mesh_id == 0u32 || rrl_mesh_id_in_use(cache.entries.view_of(), mesh_id) {
         return
     }
@@ -701,10 +701,10 @@ priv fn rrl_release_if_unused(
             }
         }
     }
-    let _: bool = marrow.GpuV2.mesh_unregister(mesh_id)
+    let _: bool = marrow.Gpu.mesh_unregister(mesh_id)
 }
 
-priv fn rrl_drain_pending_unregisters(mut cache: RsRenderCache) needs { marrow.GpuV2 } {
+priv fn rrl_drain_pending_unregisters(mut cache: RsRenderCache) needs { marrow.Gpu } {
     if cache.pending_unregisters.len() == 0u64 {
         return
     }
@@ -768,10 +768,10 @@ priv fn rrl_vec_contains_u32(xs: [u32], v: u32) -> bool {
     false
 }
 
-/// Unregisters every cached `marrow.GpuV2` mesh handle (including any handles queued by
+/// Unregisters every cached `marrow.Gpu` mesh handle (including any handles queued by
 /// `clear` or `invalidate_node`) and clears stored `mesh_id` values back to `0` while
 /// preserving built `Vertex32` buffers, cable covers, and monitor icons.
-pub fn RsRenderCache.release_gpu_handles(mut cache: RsRenderCache) needs { marrow.GpuV2 } {
+pub fn RsRenderCache.release_gpu_handles(mut cache: RsRenderCache) needs { marrow.Gpu } {
     let freed: Vec<u32> = Vec.with_capacity<u32>(cache.hash_to_mesh_id.len() + cache.pending_unregisters.len())
     let vals: [u32] = cache.hash_to_mesh_id.values_view()
     let i: u64 = 0u64
@@ -803,11 +803,11 @@ pub fn RsRenderCache.release_gpu_handles(mut cache: RsRenderCache) needs { marro
     cache.pending_unregisters.clear()
     let fi: u64 = 0u64
     while fi < freed.len() {
-        let _: bool = marrow.GpuV2.mesh_unregister(freed[fi])
+        let _: bool = marrow.Gpu.mesh_unregister(freed[fi])
         fi += 1u64
     }
     if cache.atlas_tex_id != 0u32 {
-        let _: bool = marrow.GpuV2.texture_delete(cache.atlas_tex_id)
+        let _: bool = marrow.Gpu.tex_destroy(cache.atlas_tex_id)
         cache.atlas_tex_id = 0u32
     }
     cache.atlas_tex_attempted = false
@@ -816,9 +816,9 @@ pub fn RsRenderCache.release_gpu_handles(mut cache: RsRenderCache) needs { marro
     cache.atlas_mod_rejected_len = 0u64
 }
 
-priv fn rrl_set_atlas_texture(mut cache: RsRenderCache, tex_id: u32) needs { marrow.GpuV2 } {
+priv fn rrl_set_atlas_texture(mut cache: RsRenderCache, tex_id: u32) needs { marrow.Gpu } {
     if cache.atlas_tex_id != 0u32 && cache.atlas_tex_id != tex_id {
-        let _: bool = marrow.GpuV2.texture_delete(cache.atlas_tex_id)
+        let _: bool = marrow.Gpu.tex_destroy(cache.atlas_tex_id)
     }
     cache.atlas_tex_id = tex_id
     let vals: [u32] = cache.hash_to_mesh_id.values_view()
@@ -826,7 +826,7 @@ priv fn rrl_set_atlas_texture(mut cache: RsRenderCache, tex_id: u32) needs { mar
     while i < vals.len() {
         let mid: u32 = vals[i]
         if mid != 0u32 {
-            let _: bool = marrow.GpuV2.mesh_set_texture(mid, tex_id)
+            let _: bool = marrow.Gpu.mesh_set_texture(mid, tex_id)
         }
         i += 1u64
     }
@@ -1162,7 +1162,7 @@ priv fn rrl_hash_cable_sprites(mut h: std.hash.Xxh64, sp: RsCableSprites) {
 /// Computes a deterministic non-zero XXH64 `asset_hash` over emitted `Vertex32` bytes,
 /// `u32` triangle indices, domain tag, normalized `dye`, and `state_tag` without allocating.
 ///
-/// Guarantees a non-zero return value because `marrow.GpuV2.mesh_upload_v32(0, ...)` is reserved
+/// Guarantees a non-zero return value because `marrow.Gpu.mesh_upload_v32(0, ...)` is reserved
 /// as the invalid handle sentinel.
 pub fn rs_render_hash_v32(
     domain: u64,
@@ -1633,7 +1633,7 @@ priv fn rrl_compute_node_key(
         }
     }
 
-    // Full-cube blocks render via real vanilla block models (never via GpuV2 cubes).
+    // Full-cube blocks render via real vanilla block models (never via Gpu cubes).
     RsRenderNodeKey {
         id: node_id
         connect_mask: 0u8
@@ -1834,7 +1834,7 @@ priv fn rrl_resolve_mesh_id(
     indices: [u32],
     flags: u32,
     mut stats: RsRenderStats,
-) -> u32 needs { marrow.GpuV2 } {
+) -> u32 needs { marrow.Gpu } {
     if asset_hash == 0u64 || verts_32b.len() == 0u64 || indices.len() == 0u64 {
         return 0u32
     }
@@ -1843,10 +1843,10 @@ priv fn rrl_resolve_mesh_id(
             return mid
         }
     }
-    let reg: u32 = marrow.GpuV2.mesh_upload_v32(asset_hash, verts_32b, indices, flags)
+    let reg: u32 = marrow.Gpu.mesh_upload_v32(asset_hash, verts_32b, indices, flags)
     if reg != 0u32 {
         if cache.atlas_tex_id != 0u32 {
-            let _: bool = marrow.GpuV2.mesh_set_texture(reg, cache.atlas_tex_id)
+            let _: bool = marrow.Gpu.mesh_set_texture(reg, cache.atlas_tex_id)
         }
         cache.hash_to_mesh_id.insert(asset_hash, reg)
         cache.total_registrations += 1u64
@@ -1955,7 +1955,7 @@ priv fn rrl_evict_dead_entries(mut cache: RsRenderCache, pool: RsNodePool) -> u3
 // ---------------------------------------------------------------------------
 
 /// Builds, caches, distance-culls, and submits instanced 3D meshes and overlays for all
-/// visible Refined Storage 2 nodes in `world` and `phase2` to `marrow.GpuV2`.
+/// visible Refined Storage 2 nodes in `world` and `phase2` to `marrow.Gpu`.
 ///
 /// Covers all 17 dyed `Cable` slots, all 5 bus parts (`Importer`, `Exporter`,
 /// `ExternalStorage`, `Constructor`, `Destructor`) with active/inactive LEDs, painted
@@ -1972,7 +1972,7 @@ pub fn rs_submit_world_render(
     phase2: Phase2State,
     atlas: RsAtlasUvs,
     cam: RsRenderCamera,
-) -> RsRenderStats needs { marrow.GpuV2 } {
+) -> RsRenderStats needs { marrow.Gpu } {
     cache.frame_seq += 1u64
     let stats: RsRenderStats = RsRenderStats.zero()
     let pool: RsNodePool = world.nodes
@@ -2035,7 +2035,7 @@ pub fn rs_submit_world_render(
                                                 let reg: u32 = if cache.entries[ei].verts.len() > 0u64
                                                     && cache.entries[ei].indices.len() > 0u64
                                                 {
-                                                    marrow.GpuV2.mesh_upload_v32(
+                                                    marrow.Gpu.mesh_upload_v32(
                                                         retry_hash,
                                                         cache.entries[ei].verts.view_of(),
                                                         cache.entries[ei].indices.view_of(),
@@ -2046,7 +2046,7 @@ pub fn rs_submit_world_render(
                                                 }
                                                 if reg != 0u32 {
                                                     if cache.atlas_tex_id != 0u32 {
-                                                        let _: bool = marrow.GpuV2.mesh_set_texture(reg, cache.atlas_tex_id)
+                                                        let _: bool = marrow.Gpu.mesh_set_texture(reg, cache.atlas_tex_id)
                                                     }
                                                     cache.hash_to_mesh_id.insert(retry_hash, reg)
                                                     cache.total_registrations += 1u64
@@ -2191,7 +2191,7 @@ pub fn rs_submit_world_render(
         let bi: u64 = cache.batch_order[oi]
         let mid: u32 = cache.batch_mesh_ids[bi]
         if cache.batch_instances[bi].len() > 0u64 {
-            marrow.GpuV2.mesh_draw_instanced(mid, cache.batch_instances[bi].view_of())
+            marrow.Gpu.mesh_draw_instanced(mid, cache.batch_instances[bi].view_of())
             stats.draw_calls += 1u32
         }
         oi += 1u64
@@ -2208,6 +2208,6 @@ pub fn rs_submit_live_world_render(
     st: RsLiveState,
     atlas: RsAtlasUvs,
     cam: RsRenderCamera,
-) -> RsRenderStats needs { marrow.GpuV2 } {
+) -> RsRenderStats needs { marrow.Gpu } {
     rs_submit_world_render(mut cache, st.world, st.phase2, atlas, cam)
 }

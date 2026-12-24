@@ -3,7 +3,7 @@ namespace refinedstorage
 // Pure-Blood tests covering all 10 interactive device screens in `device_screens.blood`:
 // `theme.GuiAtlasTable`, `storage.ContainerSession` slots/tags/actions/reach,
 // `net.SyncSchema` / `net.SyncState` dirty deltas & read-only enforcement, live device sync,
-// and `marrow.SimHostV2` rendering (integer pixels + `radius_px == 0`).
+// and `marrow.SimHost` rendering (integer pixels + `radius_px == 0`).
 
 priv fn dst_assert_sharp_and_panel(st: marrow.SimState) {
     let i: u64 = 0u64
@@ -171,14 +171,14 @@ test "device_screens_detector_session_sync_and_render" {
     rs_detector_apply(mut st, mut det)
     assert !st.emitting && det.threshold == 500i64
 
-    // Render with SimHostV2: edit threshold, cycle mode (`Above` -> `Exact`), toggle exact
+    // Render with SimHost: edit threshold, cycle mode (`Above` -> `Exact`), toggle exact
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
     dst_set_input(sim, "rs.det.threshold", "999999999999")
     marrow.sim_click(sim, "rs.det.mode")
     marrow.sim_click(sim, "rs.det.exact")
     let res: RsDeviceRenderResult = RsDeviceRenderResult { changed: false, clicked_slot: -1i32, slot_action: .None }
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         res = render_detector_screen(kit_vanilla.VanillaTheme.light(), mut st, sess)
     }
     assert res.changed
@@ -206,7 +206,7 @@ test "device_screens_relay_all_5_toggles_and_sync" {
     marrow.sim_click(sim, "rs.rel.rs")
     marrow.sim_click(sim, "rs.rel.wl")
     marrow.sim_click(sim, "rs.rel.ex")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let rr: RsDeviceRenderResult = render_relay_screen(kit_vanilla.VanillaTheme.dark(), mut st, sess)
         assert rr.changed
     }
@@ -254,7 +254,7 @@ test "device_screens_constructor_and_destructor_tags_modes_and_sync" {
     marrow.sim_click(sim, "rs.con.drop")
     marrow.sim_click(sim, "rs.con.sched")
     marrow.sim_click(sim, "rs.con.rs")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_constructor_screen(kit_vanilla.VanillaTheme.light(), mut cst, cs).changed
     }
     assert cst.drop_items && cst.action_mode == .DropItem && cst.scheduling_mode == .RoundRobin && cst.redstone_mode == .High
@@ -282,7 +282,7 @@ test "device_screens_constructor_and_destructor_tags_modes_and_sync" {
     marrow.sim_click(sim, "rs.dst.wl")
     marrow.sim_click(sim, "rs.dst.ex")
     marrow.sim_click(sim, "rs.dst.pickup")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_destructor_screen(kit_vanilla.VanillaTheme.light(), mut dst_st, ds).changed
     }
     assert dst_st.whitelist && !dst_st.exact_mode && dst_st.pickup_items && dst_st.action_mode == .PickupItem
@@ -307,7 +307,7 @@ test "device_screens_external_storage_priority_access_and_node_apply" {
     marrow.sim_click(sim, "rs.ext.wl")
     marrow.sim_click(sim, "rs.ext.ex")
     marrow.sim_click(sim, "rs.ext.dom")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_external_storage_screen(kit_vanilla.VanillaTheme.dark(), mut st, sess).changed
     }
     assert st.priority == -42i32 && st.access_mode == storage.ACCESS_INSERT_ONLY
@@ -315,7 +315,7 @@ test "device_screens_external_storage_priority_access_and_node_apply" {
 
     marrow.sim_click(sim, "rs.ext.prio_p10")
     marrow.sim_click(sim, "rs.ext.acc")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_external_storage_screen(kit_vanilla.VanillaTheme.dark(), mut st, sess).changed
     }
     assert st.priority == -32i32 && st.access_mode == storage.ACCESS_EXTRACT_ONLY
@@ -365,7 +365,7 @@ test "device_screens_crafter_encoded_pattern_gate_and_5_lock_modes" {
     let i: u64 = 0u64
     while i < 6u64 {
         marrow.sim_click(sim, "rs.crf.lock")
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             assert render_crafter_screen(kit_vanilla.VanillaTheme.light(), mut st, sess).changed
         }
         assert st.lock_mode == expected[i]
@@ -374,7 +374,7 @@ test "device_screens_crafter_encoded_pattern_gate_and_5_lock_modes" {
 
     dst_set_input(sim, "rs.crf.name", "Smelter Array")
     marrow.sim_click(sim, "rs.crf.vis")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_crafter_screen(kit_vanilla.VanillaTheme.light(), mut st, sess).changed
     }
     assert st.custom_name == "Smelter Array" && !st.visible
@@ -439,7 +439,7 @@ test "device_screens_autocrafter_manager_search_modes_and_scroll_window" {
     defer marrow.sim_close(move sim)
     marrow.sim_click(sim, "rs.acm.mode")
     dst_set_input(sim, "rs.acm.search", "furnace")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_autocrafter_manager_screen(kit_vanilla.VanillaTheme.dark(), mut st, mut sess).changed
     }
     assert st.view_mode == .All && st.filtered.len() == 1u64 && st.filtered[0u64] == 5u32
@@ -447,7 +447,7 @@ test "device_screens_autocrafter_manager_search_modes_and_scroll_window" {
     // Cycle to `NotEmpty` with empty search -> groups 0, 1 (edited), 2, 4 -> 4 rows
     marrow.sim_click(sim, "rs.acm.mode")
     dst_set_input(sim, "rs.acm.search", "")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_autocrafter_manager_screen(kit_vanilla.VanillaTheme.dark(), mut st, mut sess).changed
     }
     assert st.view_mode == .NotEmpty && st.filtered.len() == 4u64
@@ -510,7 +510,7 @@ test "device_screens_wireless_tx_and_network_tx_metrics_and_sync" {
 
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let _ = render_wireless_tx_screen(kit_vanilla.VanillaTheme.light(), mut wst, ws)
         let _ = render_network_tx_screen(kit_vanilla.VanillaTheme.light(), mut nst, ns)
     }
@@ -564,7 +564,7 @@ test "device_screens_portable_grid_disk_mount_fe_and_search_sort" {
     marrow.sim_click(sim, "rs.pg.view")
     marrow.sim_click(sim, "rs.pg.skey")
     marrow.sim_click(sim, "rs.pg.sdir")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_portable_grid_screen(kit_vanilla.VanillaTheme.dark(), mut st, mut sess).changed
     }
     assert st.view_mode == .Items && st.sort_key == .Name && st.sort_dir == .Asc
@@ -573,7 +573,7 @@ test "device_screens_portable_grid_disk_mount_fe_and_search_sort" {
 
     // Search query narrows to Iron
     dst_set_input(sim, "rs.pg.search", "iron")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert render_portable_grid_screen(kit_vanilla.VanillaTheme.dark(), mut st, mut sess).changed
     }
     assert st.visible_indices.len() == 1u64
@@ -701,7 +701,7 @@ test "device_screens_slots_preserve_full_hashes_and_unfold_rs_items_past_157" {
     let st: RsDetectorState = RsDetectorState.new()
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let _res: RsDeviceRenderResult = render_detector_screen(kit_vanilla.VanillaTheme.light(), mut st, sess)
     }
 

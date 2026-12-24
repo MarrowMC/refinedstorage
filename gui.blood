@@ -3622,7 +3622,7 @@ pub fn render_storage_monitor_gui(
 }
 
 // ---------------------------------------------------------------------------
-// Canonical Wave 4B `ContainerSession` + `SyncSchema` + `GuiAtlasTable` + `UiV2`
+// Canonical Wave 4B `ContainerSession` + `SyncSchema` + `GuiAtlasTable` + `Ui`
 // ---------------------------------------------------------------------------
 
 /// Total number of core Refined Storage screens managed by `RsScreenBinding`.
@@ -3652,7 +3652,7 @@ pub const RS_GROUP_PATTERN_BLANK: u8 = 9u8
 pub const RS_GROUP_PATTERN_OUT: u8 = 10u8
 
 /// Exhaustive selector covering all 10 core Refined Storage screens bound to
-/// `storage.ContainerSession`, `net.SyncSchema`, `theme.GuiAtlasTable`, and `marrow.UiV2`.
+/// `storage.ContainerSession`, `net.SyncSchema`, `theme.GuiAtlasTable`, and `marrow.Ui`.
 @derive(Copy, Eq)
 pub enum RsCoreScreen {
     /// Standard virtual-scrolled storage Grid (Item / Fluid / All).
@@ -4610,12 +4610,12 @@ priv fn rg_sdk_result(panel_rect: marrow.Rect, scroll_y: f32) -> RsSdkFrameResul
     }
 }
 
-priv fn rg_sdk_solid(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
+priv fn rg_sdk_solid(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     if !(sr.w > 0.0f32) || !(sr.h > 0.0f32) || (rgba & 0xFFu32) == 0u32 {
         return
     }
-    marrow.UiV2.surface(sr, marrow.SurfaceStyle {
+    marrow.Ui.surface(sr, marrow.SurfaceStyle {
         mode: marrow.SURF_SOLID_RECT,
         rgba0: rgba,
         rgba1: rgba,
@@ -4643,7 +4643,7 @@ priv fn rg_sdk_draw_session_slot(
     used_atlas: bool,
     can_reach: bool,
     mut res: RsSdkFrameResult,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     let idx: u64 = slot_id.to_u64()
     if idx >= b.session.slots.len() || idx >= b.session.defs.len() {
         return false
@@ -4681,7 +4681,7 @@ priv fn rg_sdk_draw_session_slots_ordered(
     used_atlas: bool,
     can_reach: bool,
     mut res: RsSdkFrameResult,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let n: u64 = b.session.defs.len()
     let i: u64 = 0u64
     while i < n {
@@ -4702,7 +4702,7 @@ priv fn rg_sdk_draw_panel_bg(
     title: str,
     panel_r: marrow.Rect,
     allow_atlas: bool,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     let used_atlas: bool = false
     if allow_atlas && theme.GuiAtlasTable.find_screen(table, table_id) is .Some(sp) {
         if sp.sheet_hash != 0u64 {
@@ -4714,7 +4714,7 @@ priv fn rg_sdk_draw_panel_bg(
                 if sb.kind == 0u8 {
                     let src: marrow.Rect = marrow.rect(sb.src_u.to_f32(), sb.src_v.to_f32(), sb.w.to_f32(), sb.h.to_f32())
                     let dst: marrow.Rect = marrow.rect(panel_r.x + sb.dst_x.to_f32(), panel_r.y + sb.dst_y.to_f32(), sb.w.to_f32(), sb.h.to_f32())
-                    if marrow.UiV2.sprite(sp.sheet_hash, src, dst, RG_COLOR_WHITE) {
+                    if marrow.Ui.sprite(sp.sheet_hash, src, dst, RG_COLOR_WHITE) {
                         all_ok = true
                     } else {
                         all_ok = false
@@ -4730,12 +4730,12 @@ priv fn rg_sdk_draw_panel_bg(
         kit_vanilla.container_panel_sdk(th, "rs_panel", title, panel_r)
     } else {
         kit_vanilla.mc_label_styled_sdk("rs_panel_title", title, panel_r.x + 7.0f32, panel_r.y + 7.0f32, 1.0f32, RG_COLOR_ATLAS_TEXT, false)
-        let pinter: marrow.Interaction = marrow.UiV2.sense_ex("rs_panel", marrow.UiRole.Panel, title, 0.0f32, true, true, panel_r)
+        let pinter: marrow.Interaction = marrow.Ui.sense_ex("rs_panel", marrow.UiRole.Panel, title, 0.0f32, true, true, panel_r)
         if pinter.hovered {
-            marrow.UiV2.capture_mouse()
+            marrow.Ui.capture_mouse()
         }
     }
-    marrow.UiV2.r#region("refinedstorage.panel", panel_r, true)
+    marrow.Ui.r#region("refinedstorage.panel", panel_r, true)
     used_atlas
 }
 
@@ -4748,7 +4748,7 @@ priv fn rg_sdk_draw_vertical_gauge(
     h: u16,
     ratio: f32,
     col: u32,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let outer: marrow.Rect = marrow.rect(x, y, w.to_f32(), h.to_f32())
     rg_sdk_solid(outer, th.tokens.border_outer)
     let inner: marrow.Rect = marrow.rect(x + 1.0f32, y + 1.0f32, (w - 2u16).to_f32(), (h - 2u16).to_f32())
@@ -4757,7 +4757,7 @@ priv fn rg_sdk_draw_vertical_gauge(
     if fw > 0u16 && fh > 0u16 {
         rg_sdk_solid(marrow.rect(x + 1.0f32, y + dy.to_f32(), fw.to_f32(), fh.to_f32()), col)
     }
-    let _: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Plot, id, ratio, false, true, outer)
+    let _: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Plot, id, ratio, false, true, outer)
 }
 
 priv fn rg_sdk_render_grid_body(
@@ -4768,7 +4768,7 @@ priv fn rg_sdk_render_grid_body(
     py: f32,
     used_atlas: bool,
     mut res: RsSdkFrameResult,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let side_x: f32 = px + RS_ATLAS_SIDE_BTN_X.to_f32()
     let rs_mode: i64 = net.SyncState.get_i64(b.state, b.sync.redstone_mode)
     let next_rs: u8 = rgs_redstone_side_btn(th, "grid_redstone", rs_mode.to_u8(), side_x, py + rs_side_button_y(0u8).to_f32())
@@ -4825,7 +4825,7 @@ priv fn rg_sdk_render_grid_body(
         drew_rows = true
         while ri < vis_rows {
             let rdst: marrow.Rect = marrow.rect(grid_inner.x, grid_inner.y + ri.to_f32() * kit_vanilla.SLOT_SIZE, 162.0f32, kit_vanilla.SLOT_SIZE)
-            if !marrow.UiV2.sprite(rk, marrow.rect(0.0f32, 0.0f32, 162.0f32, 18.0f32), rdst, RG_COLOR_WHITE) {
+            if !marrow.Ui.sprite(rk, marrow.rect(0.0f32, 0.0f32, 162.0f32, 18.0f32), rdst, RG_COLOR_WHITE) {
                 drew_rows = false
                 break
             }
@@ -4857,7 +4857,7 @@ priv fn rg_sdk_render_grid_body(
     let base_row: u32 = if vr.total_rows < vis_rows { 0u32 } else { vr.first_row }
     let base_off_y: f32 = if vr.total_rows < vis_rows { 0.0f32 } else { vr.offset_y }
 
-    marrow.UiV2.push_clip(grid_inner)
+    marrow.Ui.push_clip(grid_inner)
     let idx: u32 = emit_start
     while idx < emit_end {
         let col: u32 = idx % RS_GRID_COLS
@@ -4904,7 +4904,7 @@ priv fn rg_sdk_render_grid_body(
         }
         idx += 1u32
     }
-    marrow.UiV2.pop_clip()
+    marrow.Ui.pop_clip()
 
     if b.screen == RsCoreScreen.CraftingGrid {
         let sp: RsScreenSpec = rs_screen_spec(RsAtlasScreen.CraftingGrid, b.visible_rows)
@@ -4945,7 +4945,7 @@ priv fn rg_sdk_render_grid_body(
     }
 }
 
-/// Renders any of the 10 core Refined Storage screens onto `marrow.UiV2` using `kit_vanilla.*_sdk`,
+/// Renders any of the 10 core Refined Storage screens onto `marrow.Ui` using `kit_vanilla.*_sdk`,
 /// `theme.GuiAtlasTable`, `theme.center_panel_px`, `storage.ContainerSession`, and `net.SyncState`.
 ///
 /// Every surface uses `radius_px == 0` snapped to integer pixels, registers the
@@ -4955,13 +4955,13 @@ pub fn render_rs_screen_sdk(
     th: kit_vanilla.VanillaTheme,
     mut b: RsScreenBinding,
     data: RsSdkFrameData,
-) -> RsSdkFrameResult needs { marrow.UiV2 } {
+) -> RsSdkFrameResult needs { marrow.Ui } {
     let tid: u16 = rs_core_screen_table_id(b.screen, b.io_kind)
     let (pw, ph): (u16, u16) = match theme.GuiAtlasTable.find_screen(b.atlas, tid) {
         .Some(sp) => (sp.panel_w, sp.panel_h),
         .None => (176u16, 166u16),
     }
-    let (vw_f, vh_f): (f32, f32) = marrow.UiV2.viewport()
+    let (vw_f, vh_f): (f32, f32) = marrow.Ui.viewport()
     let vw: i32 = if vw_f > 0.0f32 { vw_f.to_i32() } else { 640i32 }
     let vh: i32 = if vh_f > 0.0f32 { vh_f.to_i32() } else { 360i32 }
     let (ox_i, oy_i): (i32, i32) = theme.center_panel_px(vw, vh, pw, ph)
