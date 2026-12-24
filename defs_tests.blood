@@ -340,7 +340,7 @@ test "rs_defs_all_22_dyed_families_and_16_uncolored_blocks" {
     assert casing.tool_kind_mask == content.TOOL_PICKAXE
 
     let grid: content.BlockDef = rd_test_expect_block(bytes, "grid")
-    assert grid.state_bits == content.STATE_ACTIVE
+    assert grid.state_bits == (content.STATE_FACING | content.STATE_ACTIVE)
 
     // All 14 full-cube dyed machine families use cutout rendering without BLK_OPAQUE.
     let cutout_machines: [str; 14] = [
@@ -891,8 +891,10 @@ priv fn rd_test_effective_block_variants(bytes: [u8], bd: content.BlockDef) -> u
     if (sb & content.STATE_FACING_6) != 0u16 {
         sb = sb & (0xFFFFu16 ^ content.STATE_FACING)
     }
-    prod = rd_test_add_builtin(mut names, mut prod, sb, content.STATE_FACING_6, "facing", 6u32)
-    prod = rd_test_add_builtin(mut names, mut prod, sb, content.STATE_FACING, "facing", 4u32)
+    if !rd_test_has_prop_name(names.view_of(), "direction") {
+        prod = rd_test_add_builtin(mut names, mut prod, sb, content.STATE_FACING_6, "facing", 6u32)
+        prod = rd_test_add_builtin(mut names, mut prod, sb, content.STATE_FACING, "facing", 4u32)
+    }
     prod = rd_test_add_builtin(mut names, mut prod, sb, content.STATE_LIT, "lit", 2u32)
     prod = rd_test_add_builtin(mut names, mut prod, sb, content.STATE_POWERED, "powered", 2u32)
     prod = rd_test_add_builtin(mut names, mut prod, sb, content.STATE_WATERLOGGED, "waterlogged", 2u32)
@@ -908,8 +910,8 @@ test "rs_defs_handheld_energy_and_blockstate_variant_count" {
     let raw: Vec<u8> = build_rs_content_pack()
     let bytes: [u8] = raw.view_of()
 
-    // Zero duplicate facing/lit/tier state_bits remain on any registered block.
-    let dup_mask: u16 = content.STATE_FACING | content.STATE_FACING_6 | content.STATE_LIT | content.STATE_TIER
+    // Zero unused lit/tier state_bits remain on any registered block; directional blocks set STATE_FACING(_6) for 26.4.1.
+    let dup_mask: u16 = content.STATE_LIT | content.STATE_TIER
     let bcount: u32 = content.count_of(bytes, content.TBL_BLOCK)
     let total_variants: u32 = 0u32
     let i: u32 = 0u32
