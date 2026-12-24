@@ -7067,7 +7067,8 @@ pub fn on_hud_2d() -> bool needs {
             let before_storage: RhkStorageSnap = rhk_empty_storage_snap()
             let before_drive: [Option<u32>; 8] = [Option<u32>.None; 8]
             let has_before_drive: bool = false
-            if has_player {
+            let pulled_this_frame: bool = has_player && box_val.pending_srv_inv_sync.is_none()
+            if pulled_this_frame {
                 rhk_pull_player_inv(pid, mut box_val.state, mut pulled_inv, mut pulled_raw)
                 before_storage = rhk_snapshot_before_storage(mut box_val.state, pulled_inv)
                 has_before_drive = rhk_snapshot_drive_slots(box_val.state, mut before_drive)
@@ -7085,7 +7086,7 @@ pub fn on_hud_2d() -> bool needs {
             let now_open: bool = rs_gui_sdk_active_screen_id(box_val.state, box_val.ui_state) != 0u16
             let closed_now: bool = box_val.ui_state.pending_close_screen || (was_open && !now_open)
             let synced_write: bool = false
-            if has_player && (res.changed || res.applied_clicks > 0u32) {
+            if pulled_this_frame && (res.changed || res.applied_clicks > 0u32) {
                 box_val.pending_srv_inv_sync = .Some(RhkPendingHudSync {
                     pid: pid
                     pulled_inv: pulled_inv
