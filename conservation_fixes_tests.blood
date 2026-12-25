@@ -39,22 +39,7 @@ priv fn cfx_fault_none() -> CfxFault {
 priv layer CfxFaultWorldWrite(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     fault: std.sync.Shared<std.sync.Mutex<CfxFault>>,
-): marrow.WorldWrite {
-    fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
-    }
-    fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
-    }
-    fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
-    }
-    fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
-    }
-    fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
-    }
+): marrow.WorldWrite needs { marrow.WorldWrite } {
     fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<CfxFault, bool>(fault, |mut f: CfxFault| -> bool {
             if slot < 64u16 && (f.deny_slot_mask & (1u64 << slot.to_u64())) != 0u64 {
@@ -91,32 +76,6 @@ priv layer CfxFaultWorldWrite(
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
     }
-    fn storage_transfer(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        key: resource.ResourceKey,
-        signed_delta: i64,
-        simulate: bool,
-    ) -> marrow.TransferResult {
-        provide { marrow.SimHost(s) } {
-            marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, simulate)
-        }
-    }
-    fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
-    }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
-    }
-    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, access: u8, capacity: i64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
-    }
-    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
-    }
     fn port_insert(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64, simulate: bool) -> i64 {
         let (capped, cap): (bool, i64) = std.sync.Shared.with_mutex<CfxFault, (bool, i64)>(fault, |mut f: CfxFault| -> (bool, i64) {
             (f.cap_port_insert, f.port_insert_cap)
@@ -134,15 +93,6 @@ priv layer CfxFaultWorldWrite(
         let req: i64 = if !simulate && extra > 0i64 { resource.sat_add_i64(max_amount, extra) } else { max_amount }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, req, simulate) }
     }
-    fn port_transfer(src_dim: i32, sx: i32, sy: i32, sz: i32, sface: u8, dst_dim: i32, dx: i32, dy: i32, dz: i32, dface: u8, domain: u64, resource_hash: u64, meta_id: u32, max_amount: i64) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
-    }
-    fn player_effect(player_entity_id: u64, effect_hash: u64, duration_ticks: i32, amplifier: u8, ambient: bool, show_particles: bool) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
-    }
-    fn port_sync_state(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
-    }
     fn close_screen(player_id: u32) -> bool {
         std.sync.Shared.with_mutex<CfxFault, ()>(fault, |mut f: CfxFault| {
             f.close_calls += 1u32
@@ -150,45 +100,7 @@ priv layer CfxFaultWorldWrite(
         })
         provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(player_id) }
     }
-    fn set_damage_out(amount: f32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_damage_out(amount) }
-    }
-    fn chunk_force(dim: i32, cx: i32, cz: i32, force: bool) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.chunk_force(dim, cx, cz, force) }
-    }
-    fn component_intern(meta_id: u32, payload: [u8]) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
-    }
-    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_add_xp(player_id, delta_points) }
-    }
-    fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_teleport(player_id, dim, pos, yaw, pitch) }
-    }
-    fn player_set_move(player_id: u32, flags: u32, fly_speed: f32, walk_mult: f32, step_h: f32, vx: f32, vy: f32, vz: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_set_move(player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz) }
-    }
-    fn entity_despawn(id: ai.EntityId) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_despawn(id) }
-    }
-    fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.redstone_set(dim, x, y, z, power) }
-    }
-    fn entity_mount(rider: ai.EntityId, vehicle: ai.EntityId, seat: u32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_mount(rider, vehicle, seat) }
-    }
-    fn entity_dismount(rider: ai.EntityId) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_dismount(rider) }
-    }
-    fn entity_set_pose(entity: ai.EntityId, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_pose(entity, x, y, z, yaw, pitch) }
-    }
-    fn act(player_id: u32, a: marrow.Act) -> marrow.ActReply {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.act(player_id, a) }
-    }
-    fn entity_set_velocity(entity: ai.EntityId, vx: f32, vy: f32, vz: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_velocity(entity, vx, vy, vz) }
-    }
+    ..
 }
 
 priv fn cfx_ev(hook_id: u16, x: i32, y: i32, z: i32, flags: u32, pid: u32, block_hash: u64, meta_id: u32) -> marrow.EventContext {

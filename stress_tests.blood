@@ -142,6 +142,7 @@ priv fn rst_total_mass(st: RsLiveState) -> i64 {
         hi += 1u64
     }
     sum += resource.Inventory.total_amount(st.player_inv)
+    sum += rhk_get_active_carried(st).count.to_i64()
     let ei: u64 = 0u64
     while ei < st.ext_invs.len() {
         sum += resource.Inventory.total_amount(st.ext_invs[ei])
@@ -175,6 +176,57 @@ priv fn rst_total_mass(st: RsLiveState) -> i64 {
     sum
 }
 
+// Disks taken out of a drive, as items on the cursor or in the player inventory.
+priv fn rst_disk_items(st: RsLiveState) -> i64 {
+    let sum: i64 = rhk_get_active_carried(st).count.to_i64()
+    let i: u64 = 0u64
+    while i < resource.Inventory.slot_count(st.player_inv) {
+        let s: resource.ResourceStack = resource.Inventory.get(st.player_inv, i)
+        if !resource.stack_is_empty(s) && rs_disk_item_id_from_key(s.key).is_some() {
+            sum += s.amount
+        }
+        i += 1u64
+    }
+    sum
+}
+
+// Puts the cursor item in the player inventory, as the hooks do before the screen changes.
+priv fn rst_empty_cursor(mut st: RsLiveState) {
+    let held: storage.SlotStack = rhk_get_active_carried(st)
+    if storage.SlotStack.is_empty(held) {
+        return
+    }
+    let key: resource.ResourceKey = rlh_carried_to_player_key(mut st, held)
+    assert rlh_player_inv_insert(mut st, key, held.count.to_i64(), false) == held.count.to_i64()
+    rhk_set_active_carried(mut st, storage.SlotStack.empty())
+}
+
+// Puts the disks from the player inventory back in the open drive, so the network keeps its storage.
+priv fn rst_put_disks_back(mut st: RsLiveState) {
+    let i: u64 = 0u64
+    while i < resource.Inventory.slot_count(st.player_inv) {
+        if !rs_drive_insert_from_player_slot(mut st, i, Option<u64>.None) {
+            i += 1u64
+        }
+    }
+}
+
+// All disks: in drives, in Disk Interfaces, and as items.
+priv fn rst_count_disks(st: RsLiveState) -> i64 {
+    let sum: i64 = st.world.storage.disks.len().to_i64() + rst_disk_items(st)
+    let mi: u64 = 0u64
+    while mi < st.phase2.manipulators.len() {
+        let si: u64 = 0u64
+        while si < 3u64 {
+            if st.phase2.manipulators[mi].input_slots[si].is_some() { sum += 1i64 }
+            if st.phase2.manipulators[mi].output_slots[si].is_some() { sum += 1i64 }
+            si += 1u64
+        }
+        mi += 1u64
+    }
+    sum
+}
+
 @derive(Copy, Eq)
 priv struct RstMassTarget {
     pub iron: i64
@@ -184,6 +236,7 @@ priv struct RstMassTarget {
     pub quartz: i64
     pub log_plank_equiv: i64
     pub non_craft_total: i64
+    pub disks: i64
 }
 
 priv fn rst_capture_mass(st: RsLiveState) -> RstMassTarget {
@@ -195,7 +248,7 @@ priv fn rst_capture_mass(st: RsLiveState) -> RstMassTarget {
     let log: i64 = rst_count_key_mass(st, rst_ikey(RS_DEMO_ITEM_LOG))
     let plank: i64 = rst_count_key_mass(st, rst_ikey(RS_DEMO_ITEM_PLANK))
     let non_craft: i64 = iron + gold + cobble + diamond + quartz
-    assert rst_total_mass(st) == non_craft + log + plank
+    assert rst_total_mass(st) == non_craft + log + plank + rst_disk_items(st)
     RstMassTarget {
         iron: iron
         gold: gold
@@ -204,6 +257,7 @@ priv fn rst_capture_mass(st: RsLiveState) -> RstMassTarget {
         quartz: quartz
         log_plank_equiv: log * 4i64 + plank
         non_craft_total: non_craft
+        disks: rst_count_disks(st)
     }
 }
 
@@ -227,7 +281,8 @@ priv fn rst_assert_mass(st: RsLiveState, target: RstMassTarget) {
     assert log >= 0i64
     assert plank >= 0i64
     assert log * 4i64 + plank == target.log_plank_equiv
-    assert rst_total_mass(st) == target.non_craft_total + log + plank
+    assert rst_count_disks(st) == target.disks
+    assert rst_total_mass(st) == target.non_craft_total + log + plank + rst_disk_items(st)
 
     // Verify `StorageNetwork` aggregated view matches the underlying mounted disks.
     assert st.world.storage.ext_sources.len() == 0u64
@@ -879,6 +934,7 @@ test "rs_stress_500_ticks_randomized_clicks_mass_and_save_roundtrip" {
     let total_io_ticks: u32 = 0u32
     let total_crafts_started: u32 = 0u32
     let total_disk_unmounts: u32 = 0u32
+    let put_back_clicks: u32 = 0u32
     let total_brownout_ticks: u32 = 0u32
     let total_deltas_drained: u64 = 0u64
 
@@ -938,6 +994,12 @@ test "rs_stress_500_ticks_randomized_clicks_mass_and_save_roundtrip" {
 
         // Occasionally switch active screen (favoring Grid so clicks churn items heavily).
         if rst_rng_range(mut rng, 7u64) == 0u64 {
+            rst_empty_cursor(mut st)
+            if st.active_screen == RsActiveScreen.Drive {
+                let clicks_before: u32 = st.accepted_clicks
+                rst_put_disks_back(mut st)
+                put_back_clicks += st.accepted_clicks - clicks_before
+            }
             let old_rev: u32 = st.screen_rev
             let next_roll: u64 = rst_rng_range(mut rng, 10u64)
             let new_rev: u32 = if next_roll == 0u64 {
@@ -1086,6 +1148,8 @@ test "rs_stress_500_ticks_randomized_clicks_mass_and_save_roundtrip" {
 
         // Every 25 ticks (20 checkpoints): full `RSSV1` round-trip, and trigram check.
         if (tick + 1u64) % 25u64 == 0u64 {
+            // The host holds the cursor item, so it is not in the save.
+            rst_empty_cursor(mut st)
             let blob: Vec<u8> = encode_rs_live_save(st)
             let dec: RsLiveState = rst_must_decode(blob.view_of())
             rst_assert_live_state_eq(st, dec)
@@ -1129,10 +1193,11 @@ test "rs_stress_500_ticks_randomized_clicks_mass_and_save_roundtrip" {
     assert st.accepted_clicks >= 100u32
     assert st.rejected_clicks >= 500u32
     assert stale_rejections == 500u32
-    assert replay_rejections == st.accepted_clicks
+    assert replay_rejections + put_back_clicks == st.accepted_clicks
     assert total_io_ticks > 20u32
     assert total_crafts_started > 0u32
     assert total_disk_unmounts > 0u32
+    assert put_back_clicks > 0u32
     assert total_brownout_ticks >= 4u32
     assert total_deltas_drained > 100u64
     rst_assert_mass(st, target)

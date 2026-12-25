@@ -1560,7 +1560,9 @@ test "a default Disk Drive keeps disk settings, and drive settings, energy total
     rat_insert(mut ws, iron, resource.I64_MAX - 10i64)
     let _: u32 = storage.StorageNetwork.mount_disk(mut ws.storage, move dh)
     assert storage.StorageNetwork.total_amount(ws.storage) == resource.I64_MAX
-    assert ws.storage.view_saturated
+    assert storage.StorageNetwork.extract(mut ws.storage, iron, 1i64, true, false) == 1i64
+    assert storage.StorageNetwork.total_amount(ws.storage) == resource.I64_MAX
+    assert storage.StorageNetwork.get(ws.storage, iron) == resource.I64_MAX
 
     // MTLV decode preserves pending reservation lock (reconcile_view before reserve_all) and skips dead ExternalStorage.
     let (wm, _): (RsWorld, u32) = rat_base_world(100i64, 0i64)

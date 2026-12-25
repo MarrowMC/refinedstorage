@@ -1395,7 +1395,6 @@ test "rs_decode_rebuilds_graph_for_immediate_scoped_cancel_and_rejects_occupied_
     let prev_nodes: u64 = we.nodes.kinds.len()
     let prev_ext_nodes: u64 = we.nodes.ext_node.len()
     let prev_ext_sources: u64 = we.storage.ext_sources.len()
-    let prev_next_seq: u32 = we.storage.next_mount_seq
     let prev_total: i64 = storage.StorageNetwork.get(we.storage, log_k)
     assert RsWorld.mount_external_storage(
         mut we, 0i32, 5i32, 6i32, 7i32, RS_COLOR_GRAY, 77u32, 3u32, 10i32, storage.ACCESS_BOTH, ext_inv,
@@ -1403,7 +1402,9 @@ test "rs_decode_rebuilds_graph_for_immediate_scoped_cancel_and_rejects_occupied_
     assert we.nodes.kinds.len() == prev_nodes
     assert we.nodes.ext_node.len() == prev_ext_nodes
     assert we.storage.ext_sources.len() == prev_ext_sources
-    assert we.storage.next_mount_seq == prev_next_seq
+    let probe_disk: storage.StorageDisk = storage.StorageDisk.item(1u64, 1u64, 16i64)
+    assert storage.StorageNetwork.mount_disk(mut we.storage, move probe_disk) == 0u32
+    assert we.storage.disks[0u64].mount_seq == 0u32
     assert storage.StorageNetwork.get(we.storage, log_k) == prev_total
     assert RsNodePool.find_at(we.nodes, 0i32, 5i32, 6i32, 7i32) == .Some(cable_nid)
 }

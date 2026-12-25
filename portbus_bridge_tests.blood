@@ -1662,10 +1662,10 @@ test "portbus_bridge_raw_stock_codec_roundtrip_fifo_and_validation" {
     wire.put_u64_le(mut one_rec.view_of_mut(), 12u64, h_lo)
     wire.put_u32_le(mut one_rec.view_of_mut(), 20u64, 0u32)
     wire.put_i64_le(mut one_rec.view_of_mut(), 24u64, 1i64)
-    one_rec[32u64] = marrow.PORT_DOMAIN_ENERGY
+    one_rec[32u64] = marrow.PORT_DOMAIN_ENERGY.to_u8()
     assert (try rs_decode_portbus_raw_stock(one_rec.view_of(), mut sync)) == .Err(save.SaveError.BadHeader)
 
-    one_rec[32u64] = marrow.PORT_DOMAIN_ITEM
+    one_rec[32u64] = marrow.PORT_DOMAIN_ITEM.to_u8()
     wire.put_i64_le(mut one_rec.view_of_mut(), 24u64, 0i64)
     assert (try rs_decode_portbus_raw_stock(one_rec.view_of(), mut sync)) == .Err(save.SaveError.BadHeader)
 
@@ -1712,13 +1712,13 @@ test "portbus_bridge_raw_stock_codec_roundtrip_fifo_and_validation" {
     wire.put_u64_le(mut ov_rec.view_of_mut(), 12u64, h_lo)
     wire.put_u32_le(mut ov_rec.view_of_mut(), 20u64, 0u32)
     wire.put_i64_le(mut ov_rec.view_of_mut(), 24u64, std.i64.MAX)
-    ov_rec[32u64] = marrow.PORT_DOMAIN_ITEM
+    ov_rec[32u64] = marrow.PORT_DOMAIN_ITEM.to_u8()
     let off2: u64 = 4u64 + RS_PORTBUS_RAW_STOCK_ENTRY_BYTES
     wire.put_u64_le(mut ov_rec.view_of_mut(), off2, item_bits)
     wire.put_u64_le(mut ov_rec.view_of_mut(), off2 + 8u64, h_hi)
     wire.put_u32_le(mut ov_rec.view_of_mut(), off2 + 16u64, 0u32)
     wire.put_i64_le(mut ov_rec.view_of_mut(), off2 + 20u64, 1i64)
-    ov_rec[off2 + 28u64] = marrow.PORT_DOMAIN_ITEM
+    ov_rec[off2 + 28u64] = marrow.PORT_DOMAIN_ITEM.to_u8()
     assert (try rs_decode_portbus_raw_stock(ov_rec.view_of(), mut sync)) == .Err(save.SaveError.BadHeader)
     assert rs_encode_portbus_raw_stock(sync)? == before_bytes
 
@@ -1824,7 +1824,7 @@ priv struct PbtExtRig {
     pub key: resource.ResourceKey
 }
 
-priv fn pbt_ext_rig(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, dom: u8) -> PbtExtRig {
+priv fn pbt_ext_rig(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, dom: u64) -> PbtExtRig {
     let key: resource.ResourceKey = if dom == marrow.PORT_DOMAIN_ITEM { pbt_item(72u32) } else { pbt_fluid(5u32) }
     let (w, _, _): (RsWorld, u32, u32) = pbt_basic_world(1000i64, 1000i64)
     let neighbour: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 95i32, mesh.FACE_WEST, dom)
@@ -1868,12 +1868,12 @@ priv fn pbt_rig_switch(mut rig: PbtExtRig, way: u8, on: bool) {
 }
 
 test "an External Storage settles with its neighbour before it closes, whatever closes it" {
-    let doms: [u8; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
+    let doms: [u64; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
     // What the network took from the neighbour, or put into it, since the last PortBus step.
     let owed: [i64; 2] = [-4i64, 3i64]
     let case: u64 = 0u64
     while case < 20u64 {
-        let dom: u8 = doms[case % 2u64]
+        let dom: u64 = doms[case % 2u64]
         let delta: i64 = owed[(case / 2u64) % 2u64]
         let way: u8 = (case / 4u64).to_u8()
         let label: str = "${PBT_OFF_NAMES[way.to_u64()]}, domain $dom, owed $delta"
@@ -1915,7 +1915,7 @@ test "an External Storage settles with its neighbour before it closes, whatever 
 }
 
 test "the access button cannot open an External Storage that is switched off or that its neighbour closes" {
-    let doms: [u8; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
+    let doms: [u64; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
     let di: u64 = 0u64
     while di < doms.len() {
         let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
@@ -1994,10 +1994,10 @@ priv fn pbt_start_disk_interface() needs {
 }
 
 test "every hook leaves a world whose save and neighbours together hold what they held before" {
-    let doms: [u8; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
+    let doms: [u64; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
     let case: u64 = 0u64
     while case < 4u64 {
-        let dom: u8 = doms[case % 2u64]
+        let dom: u64 = doms[case % 2u64]
         // A Disk Interface moves 2 per tick from the neighbour to a disk, or from a disk to the neighbour.
         let taking: bool = case < 2u64
         let label: str = if taking { "taking, domain $dom" } else { "putting, domain $dom" }
@@ -2119,7 +2119,7 @@ test "shutting down hands stock left in an Interface to the storage that takes i
 }
 
 test "a save holds the stock that lies in an Interface port" {
-    let doms: [u8; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
+    let doms: [u64; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
     let delivered: [i64; 2] = [9i64, 1000i64]
     let di: u64 = 0u64
     while di < doms.len() {
@@ -2262,10 +2262,10 @@ test "an External Storage broken in play settles with its neighbour before it is
 }
 
 test "a deposit that fits nowhere waits only until the network has room for it" {
-    let doms: [u8; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
+    let doms: [u64; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
     let di: u64 = 0u64
     while di < doms.len() {
-        let dom: u8 = doms[di]
+        let dom: u64 = doms[di]
         let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
         let rig: PbtExtRig = pbt_ext_rig(sim, dom)
         let items: bool = dom == marrow.PORT_DOMAIN_ITEM
@@ -2393,7 +2393,7 @@ test "a network too full to count its stock still settles every withdrawal" {
 }
 
 test "an External Storage turned to a twin block pays the first block and then takes from the second" {
-    let doms: [u8; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
+    let doms: [u64; 2] = [marrow.PORT_DOMAIN_ITEM, marrow.PORT_DOMAIN_FLUID]
     let di: u64 = 0u64
     while di < doms.len() {
         let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()

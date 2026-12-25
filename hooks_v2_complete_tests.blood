@@ -403,6 +403,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         rhc_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(RHC_PID, 0u16))
 
         // Close DiskDrive via Escape in on_client_tick (on_hud_2d leaves it open so Escape never leaks).
@@ -410,6 +411,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         rhc_clear_ui(sim)
         assert on_hud_2d()
         assert on_client_tick()
+        let _ = on_server_tick()
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
         let _: bool = on_client_tick()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
@@ -460,7 +462,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         // Slot 8: RS2 server tick.
         marrow.sim_set_active_mod_slot(sim, RHC_SLOT_RS2)
         provide { marrow.SimHost(sim) } {
-            assert on_server_tick() == (tick + 1u32).to_u64()
+            assert on_server_tick() == (tick + 3u32).to_u64()
         }
         tick += 1u32
     }
@@ -501,6 +503,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         rhc_clear_ui(sim)
         marrow.sim_click(sim, "craft_arrow")
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.Save.cfg_get(RS_CFG_JEI_OPEN_CATEGORY, "") == "minecraft:crafting"
 
         // Send "marrow:recipe_transfer" for 6 glass -> 16 glass_pane (CraftOne).
@@ -514,6 +517,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         rhc_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "craft_out", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert rhc_count_player_item(RHC_PID, pane) == 16i64
 
         // Press Escape -> on_input cancels event, screen closes, and WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID) clears host state.
@@ -525,6 +529,7 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         assert std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool { s.event_cancelled })
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
         let _: bool = on_client_tick()
+        let _ = on_server_tick()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
         let host_closed: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
             !s.gui_screen_open && s.gui_screen_id == 0u32 && s.cursor_grabbed
@@ -541,14 +546,13 @@ test "rs_hooks_v2_three_mod_live_factory_e2e" {
         assert rs_hooks_recipe_count() == 3u64
         assert rs_hooks_portbus_registered_count() == 1u64
 
-        let expected_glass: i64 = glass_in_disk_after_run - 6i64
         assert on_world_save()
         let reloaded: RsLiveState = RsLiveState.new()
         assert rs_hooks_world_load(mut reloaded)
         assert reloaded.world.storage.disks.len() == 1u64
         assert reloaded.world.storage.disks[0u64].capacity == storage.DISK_ITEM_64K
-        assert storage.StorageNetwork.get(reloaded.world.storage, glass) == expected_glass
-        assert expected_glass + 6i64 + rhc_port_amt(sim, k_sw) + sw_buf == glass_produced
+        // The importer kept working during the clicks, so count the glass instead of its place.
+        assert storage.StorageNetwork.get(reloaded.world.storage, glass) + 6i64 + rhc_port_amt(sim, k_sw) + sw_buf == glass_produced
         assert on_world_load()
 
         // Also test breaking all 6 blocks unregisters Controller endpoint cleanly.
@@ -629,15 +633,18 @@ test "rs_hooks_v2_jei_ghost_pattern_wrench_handheld_and_interface_rescue" {
         rhc_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.PickupAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(RHC_PID, 0u16))
         rhc_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "drive_disk_0", marrow.SlotAction.PlaceAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
 
         // Close DiskDrive via on_client_tick Escape rising edge.
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.gui_screen_open = true })
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
         let closed_ct: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
@@ -669,6 +676,7 @@ test "rs_hooks_v2_jei_ghost_pattern_wrench_handheld_and_interface_rescue" {
         rhc_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "craft_out", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert rhc_count_player_item(RHC_PID, bottle) == 9i64
 
         // 4. PatternGrid: clickable arrow + FillGhostPattern processing recipe transfer.
@@ -677,6 +685,7 @@ test "rs_hooks_v2_jei_ghost_pattern_wrench_handheld_and_interface_rescue" {
         rhc_clear_ui(sim)
         marrow.sim_click(sim, "pattern_arrow")
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.Save.cfg_get(RS_CFG_JEI_OPEN_CATEGORY, "") == "minecraft:crafting"
         let pg_rev: u32 = rs_hooks_active_session_rev()
         rhc_send_jei_transfer(sim, RHC_PID, RS_SCREEN_PATTERN_GRID, pg_rev, RHC_RECIPE_SMELT_STONE, 0u64, net.TransferMode.FillGhostPattern)
@@ -945,6 +954,7 @@ test "rs_hooks_v2_orientation_raw_xxh64_portbus_crafting_and_transfer_guard" {
         rhc_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.PickupAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let found_vib: i64 = 0i64
         let ps: u16 = 0u16
         while ps < 36u16 {
@@ -979,6 +989,7 @@ test "rs_hooks_v2_orientation_raw_xxh64_portbus_crafting_and_transfer_guard" {
         rhc_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "craft_out", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert rhc_count_player_item(RHC_PID, plank_rk) == 4i64
 
         // 6. Manual 3x3 CraftingGrid placement into center slot (craft_in_4) evaluates 4 oak_planks immediately!

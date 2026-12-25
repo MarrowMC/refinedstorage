@@ -205,18 +205,12 @@ test "rs_events_place_all_368_hash_resolution_interact_break_and_graph_rebuild" 
         assert on_world_load()
         assert rs_live_state_snapshot().node_count == 6u32
 
-        // Right-clicking grid out of reach is rejected.
-        marrow.sim_set_camera_pose(sim, rhet_cam(0i32, 200.0f64, 64.0f64, 200.0f64))
-        marrow.sim_set_event_context(sim, rhet_block_ev(RHET_HOOK_BLOCK_INTERACT, 0i32, 2i32, 64i32, 0i32, world_pool.FACE_UP, 1u32, 0u64, 0u64, 0u32))
-        assert !on_block_interact()
-        assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
-
         // Right-clicking grid while sneaking with a held item is bypassed.
         marrow.sim_set_camera_pose(sim, rhet_cam(0i32, 2.5f64, 65.5f64, 2.5f64))
         marrow.sim_set_event_context(sim, rhet_block_ev(RHET_HOOK_BLOCK_INTERACT, 0i32, 2i32, 64i32, 0i32, world_pool.FACE_UP, 1u32, 0u64, 0x1234u64, 1u32))
         assert !on_block_interact()
 
-        // Right-clicking grid within reach opens "grid_panel" and calls WorldWrite.open_screen.
+        // Right-clicking grid opens "grid_panel" and calls WorldWrite.open_screen.
         marrow.sim_set_event_context(sim, rhet_block_ev(RHET_HOOK_BLOCK_INTERACT, 0i32, 2i32, 64i32, 0i32, world_pool.FACE_UP, 1u32, 0u64, 0u64, 0u32))
         assert on_block_interact()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_GRID}"
@@ -465,6 +459,7 @@ test "rs_events_hud_syncs_36_player_inventory_slots_and_non_default_player" {
         rhet_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let got_slot9: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 9u16)
         assert got_slot9.key == iron && got_slot9.amount == 64i64
 
@@ -472,6 +467,7 @@ test "rs_events_hud_syncs_36_player_inventory_slots_and_non_default_player" {
         rhet_clear_ui(sim)
         marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 0u16))
         assert marrow.WorldRead.player_slot_get(pid, 1u16) == raw_foreign
 

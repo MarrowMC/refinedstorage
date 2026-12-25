@@ -2667,7 +2667,7 @@ test "hiding unavailable External Storage from a withdrawal never lets it take m
     }
 }
 
-test "interacting opens a screen only for Refined Storage blocks in reach" {
+test "interacting opens a screen only for Refined Storage blocks" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
     std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
@@ -2691,13 +2691,7 @@ test "interacting opens a screen only for Refined Storage blocks in reach" {
         assert !on_block_interact()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
 
-        // Out-of-reach RS grid block hash is rejected without creating a node.
-        marrow.sim_set_camera_pose(sim, rlh_t_v28_cam(0i32, 50.0f64, 65.0f64, 50.0f64))
-        marrow.sim_set_event_context(sim, rlh_t_v28_ev(22u16, 0i32, 0i32, 64i32, 0i32, 0u32, pid, h_grid, 0u64, 0u32))
-        assert !on_block_interact()
-        assert rs_live_state_snapshot().node_count == 0u32
-
-        // In-reach refinedstorage:grid hydrates and opens RS_SCREEN_GRID (1) with Ui draw calls.
+        // refinedstorage:grid hydrates and opens RS_SCREEN_GRID (1) with Ui draw calls.
         marrow.sim_set_camera_pose(sim, rlh_t_v28_cam(0i32, 0.5f64, 65.0f64, 1.5f64))
         marrow.sim_set_event_context(sim, rlh_t_v28_ev(22u16, 0i32, 0i32, 64i32, 0i32, 0u32, pid, h_grid, 0u64, 0u32))
         assert on_block_interact()
@@ -4286,6 +4280,8 @@ priv layer RlhBmodSaveFaultInvoker(
             -2i32
         }
     }
+    // The SDK traps on a failed call by default. This test fails them on purpose.
+    fn on_error(_ctx: marrow.VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {}
 }
 
 test "rs_bmod_save_layer_transport_error_preserves_world_save" {
@@ -4728,6 +4724,7 @@ test "each of the six keybinds fires once per press" {
         // 1. open_wireless_grid (KEY_G) opens Grid from main slot 15 on rising edge only.
         marrow.sim_set_key(sim, RS_KEY_OPEN_WIRELESS_GRID, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_GRID}"
         assert !on_client_tick()
         marrow.sim_set_key(sim, RS_KEY_OPEN_WIRELESS_GRID, false)
@@ -4749,28 +4746,33 @@ test "each of the six keybinds fires once per press" {
         // Close with Escape.
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
 
         // 2. open_portable_grid (KEY_V) opens PortableGrid from main slot 20 and preserves raw 64-bit hash on meta write-back!
         marrow.sim_set_key(sim, RS_KEY_OPEN_PORTABLE_GRID, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_PORTABLE_GRID}"
         let pg_sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 20u16)
         assert pg_sh.key.bits == pg_h && pg_sh.aux_val != 0u64
         marrow.sim_set_key(sim, RS_KEY_OPEN_PORTABLE_GRID, false)
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
 
         // 3. open_wireless_autocrafting_monitor (KEY_K) opens Monitor from offhand slot 40.
         marrow.sim_set_key(sim, RS_KEY_OPEN_WIRELESS_AUTOCRAFTING_MONITOR, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_AUTOCRAFTING_MONITOR}"
         marrow.sim_set_key(sim, RS_KEY_OPEN_WIRELESS_AUTOCRAFTING_MONITOR, false)
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
 
         // 5 & 6. clear_crafting_grid_matrix_to_network (Ctrl+X) and clear_crafting_grid_matrix_to_inventory (Ctrl+Shift+X).
@@ -4782,6 +4784,7 @@ test "each of the six keybinds fires once per press" {
         })
         marrow.sim_set_key(sim, RS_KEY_OPEN_WIRELESS_GRID, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         marrow.sim_set_key(sim, RS_KEY_OPEN_WIRELESS_GRID, false)
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "${RS_SCREEN_CRAFTING_GRID}"
 
@@ -4807,6 +4810,7 @@ test "each of the six keybinds fires once per press" {
         assert !on_client_tick()
         marrow.sim_set_key(sim, RS_KEY_CLEAR_MATRIX_TO_NETWORK, false)
         assert !on_client_tick()
+        let _ = on_server_tick()
 
         match rhk_try_claim_existing() {
             .Ready { handle, persisted, slot } => {
@@ -4827,6 +4831,7 @@ test "each of the six keybinds fires once per press" {
         marrow.sim_set_key(sim, RS_KEY_CLEAR_MATRIX_TO_INVENTORY, false)
         marrow.sim_set_key(sim, marrow.KEY_LEFT_SHIFT, false)
         marrow.sim_set_key(sim, marrow.KEY_LEFT_CONTROL, false)
+        let _ = on_server_tick()
 
         // Storage stays at 5 iron; player inventory slot 9 received the 3 iron.
         match rhk_try_claim_existing() {
@@ -4938,6 +4943,7 @@ test "items the pack does not know keep their raw hash from player slot to stora
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.item_draws.clear() })
         marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.PickupAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let s0_after: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 0u16)
         assert s0_after.key.bits == raw_hi_a && s0_after.amount == 9i64 && s0_after.aux_val == 42u64
 
@@ -4945,6 +4951,7 @@ test "items the pack does not know keep their raw hash from player slot to stora
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.item_draws.clear() })
         marrow.sim_set_slot_action(sim, "inv_29", marrow.SlotAction.PickupAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let s2_after: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 2u16)
         assert s2_after.key.bits == raw_nibble1 && s2_after.amount == 5i64 && s2_after.aux_val == 0u64
 
@@ -4952,11 +4959,13 @@ test "items the pack does not know keep their raw hash from player slot to stora
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.item_draws.clear() })
         marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 0u16))
 
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.item_draws.clear() })
         marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let s9: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 9u16)
         assert (s9.key.bits == raw_hi_a && s9.amount == 10i64 && s9.aux_val == 42u64)
             || (s9.key.bits == raw_nibble1 && s9.amount == 1i64 && s9.aux_val == 0u64)
@@ -4999,22 +5008,7 @@ priv fn rlh_t_fault_default(deny_drops: bool) -> RlhTestDropFault {
 priv layer RlhTestFaultyWorldWrite(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     fault: std.sync.Shared<std.sync.Mutex<RlhTestDropFault>>,
-): marrow.WorldWrite {
-    fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
-    }
-    fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
-    }
-    fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
-    }
-    fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
-    }
-    fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
-    }
+): marrow.WorldWrite needs { marrow.WorldWrite } {
     fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
         let sent_now: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(s, |mut st: marrow.SimState| -> u32 {
             st.sent.len().to_u32()
@@ -5048,50 +5042,6 @@ priv layer RlhTestFaultyWorldWrite(
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
     }
-    fn storage_transfer(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        key: resource.ResourceKey,
-        signed_delta: i64,
-        simulate: bool,
-    ) -> marrow.TransferResult {
-        provide { marrow.SimHost(s) } {
-            marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, simulate)
-        }
-    }
-    fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
-    }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
-    }
-    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, access: u8, capacity: i64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
-    }
-    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
-    }
-    fn port_insert(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, resource_hash: u64, meta_id: u32, amount: i64, simulate: bool) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
-    }
-    fn port_extract(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, resource_hash: u64, meta_id: u32, max_amount: i64, simulate: bool) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
-    }
-    fn port_transfer(src_dim: i32, sx: i32, sy: i32, sz: i32, sface: u8, dst_dim: i32, dx: i32, dy: i32, dz: i32, dface: u8, domain: u8, resource_hash: u64, meta_id: u32, max_amount: i64) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
-    }
-    fn player_effect(player_entity_id: u64, effect_hash: u64, duration_ticks: i32, amplifier: u8, ambient: bool, show_particles: bool) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
-    }
-    fn port_sync_state(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, resource_hash: u64, meta_id: u32, amount: i64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
-    }
-    fn close_screen() -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID) }
-    }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<RlhTestDropFault, bool>(fault, |mut f: RlhTestDropFault| -> bool {
             f.intern_calls += 1u32
@@ -5102,6 +5052,7 @@ priv layer RlhTestFaultyWorldWrite(
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
     }
+    ..
 }
 
 priv fn rlh_t_take_cancelled(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> bool {
@@ -5525,6 +5476,7 @@ test "rs_raw_item_hash_outside_mcnt_persists_across_reload_and_blocks_unresolved
         assert on_hud_2d()
         marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 0u16))
 
         // Save, reset live state, reload with no copy in player inventory and no MCNT entry.
@@ -5537,6 +5489,7 @@ test "rs_raw_item_hash_outside_mcnt_persists_across_reload_and_blocks_unresolved
         // Withdraw into an empty slot -> host receives the full 64-bit hash raw_hash with aux_val=0.
         marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let out_s9: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 9u16)
         assert out_s9.key.bits == raw_hash && out_s9.amount == 12i64 && out_s9.aux_val == 0u64
 
@@ -5544,6 +5497,7 @@ test "rs_raw_item_hash_outside_mcnt_persists_across_reload_and_blocks_unresolved
         // withdrawal must be rejected BEFORE debiting storage.
         marrow.sim_set_slot_action(sim, "inv_0", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 9u16))
         match rhk_try_claim_existing() {
             .Ready { handle, persisted, slot } => {
@@ -5901,6 +5855,7 @@ test "rs_grid_withdraw_preserves_opaque_colliding_player_slot" {
         assert on_hud_2d()
         marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 0u16))
         assert on_world_save()
         reset_rs_live_state()
@@ -5916,6 +5871,7 @@ test "rs_grid_withdraw_preserves_opaque_colliding_player_slot" {
         })
         marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let keep_s9: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 9u16)
         let out_s10: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 10u16)
         assert keep_s9.key.bits == raw_b && keep_s9.amount == 5i64 && keep_s9.aux_val == 0u64
@@ -5924,6 +5880,7 @@ test "rs_grid_withdraw_preserves_opaque_colliding_player_slot" {
         // Re-deposit raw_a from slot 10 (RS2 index 1), then fill every other slot except opaque slot 9.
         marrow.sim_set_slot_action(sim, "inv_1", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 10u16))
         let filler: resource.ResourceKey = resource.key_new(resource.ResourceKind.Item, RS_DEMO_ITEM_IRON, 0u32)
         let s: u16 = 0u16
@@ -6614,11 +6571,13 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
             marrow.sim_set_event_context(sim, rlh_t_v28_ev(22u16, 0i32, 2i32, 64i32, 0i32, 0u32, pid, 0u64, 0u64, 0u32))
             assert on_block_interact()
             assert on_hud_2d()
+            let _ = on_server_tick()
 
             // A. Failed component_intern during withdrawal rolls back player slot and storage debit.
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| { f.deny_intern = true })
             marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.QuickMove)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 9u16))
             assert !marrow.sim_has_interned_component(sim, dmeta)
             match rhk_try_claim_existing() {
@@ -6635,8 +6594,10 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| { f.deny_intern = false })
             marrow.sim_set_slot_action(sim, "grid_slot_0", marrow.SlotAction.QuickMove)
             assert on_hud_2d()
+            let _ = on_server_tick()
             let got: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 9u16)
-            assert got.amount == 4i64 && (got.aux_val & 0xFFFF_FFFFu64).to_u32() == dmeta
+            // Disks do not stack, so one click takes one.
+            assert got.amount == 1i64 && (got.aux_val & 0xFFFF_FFFFu64).to_u32() == dmeta
             assert marrow.sim_has_interned_component(sim, dmeta)
 
             // B. Failed set_player_slot during deposit rolls back storage credit (no dupe).
@@ -6646,9 +6607,11 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
                 aux_val: 0u64
             })
             assert on_hud_2d()
+            let _ = on_server_tick()
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| { f.deny_slot_write = true })
             marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert marrow.WorldRead.player_slot_get(pid, 0u16).amount == 12i64
             match rhk_try_claim_existing() {
                 .Ready { handle, persisted, slot } => {
@@ -6669,12 +6632,14 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
                 aux_val: dmeta.to_u64()
             })
             assert on_hud_2d()
+            let _ = on_server_tick()
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| {
                 f.deny_carried = true
                 f.carried_calls = 0u32
             })
             marrow.sim_set_slot_action(sim, "inv_28", marrow.SlotAction.PickupAll)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 1u16))
             assert marrow.stack_handle_is_empty(rlh_t_get_cursor(sim, pid))
             let calls_after_fail: u32 = std.sync.Shared.with_mutex<RlhTestDropFault, u32>(fault, |mut f: RlhTestDropFault| -> u32 {
@@ -6683,6 +6648,7 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
             })
             assert calls_after_fail == 1u32
             assert on_hud_2d()
+            let _ = on_server_tick()
             let cur_ok: marrow.StackHandle = rlh_t_get_cursor(sim, pid)
             assert cur_ok.amount == 1i64 && (cur_ok.aux_val & 0xFFFF_FFFFu64).to_u32() == dmeta
             let calls_after_ok: u32 = std.sync.Shared.with_mutex<RlhTestDropFault, u32>(fault, |mut f: RlhTestDropFault| -> u32 {
@@ -6690,18 +6656,19 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
             })
             assert calls_after_ok == 2u32
             assert on_hud_2d()
+            let _ = on_server_tick()
             let calls_idle: u32 = std.sync.Shared.with_mutex<RlhTestDropFault, u32>(fault, |mut f: RlhTestDropFault| -> u32 {
                 f.carried_calls
             })
             assert calls_idle == 2u32
 
             // D. Placing carried disk into empty slot while component_intern fails restores session.carried.
+            // The host cursor was cleared before the slot write, and needs component_intern to come back.
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| { f.deny_intern = true })
             marrow.sim_set_slot_action(sim, "inv_28", marrow.SlotAction.PlaceAll)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 1u16))
-            let cur_kept: marrow.StackHandle = rlh_t_get_cursor(sim, pid)
-            assert cur_kept.amount == 1i64 && (cur_kept.aux_val & 0xFFFF_FFFFu64).to_u32() == dmeta
             match rhk_try_claim_existing() {
                 .Ready { handle, persisted, slot } => {
                     let bv: RhkLiveBox = move slot
@@ -6714,6 +6681,7 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
             // E. Shift-ejecting the sole disk from Disk Drive while component_intern fails remounts it.
             marrow.sim_set_slot_action(sim, "drive_disk_0", marrow.SlotAction.QuickMove)
             assert on_hud_2d()
+            let _ = on_server_tick()
             match rhk_try_claim_existing() {
                 .Ready { handle, persisted, slot } => {
                     let bv: RhkLiveBox = move slot
@@ -6724,6 +6692,12 @@ test "rs_failed_mirror_rolls_back_grid_transfer_and_retries_cursor_write" {
                 _ => assert false,
             }
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| { f.deny_intern = false })
+
+            // The disk of step D is back on the cursor, and only there.
+            let _ = on_server_tick()
+            let cur_back: marrow.StackHandle = rlh_t_get_cursor(sim, pid)
+            assert cur_back.amount == 1i64 && (cur_back.aux_val & 0xFFFF_FFFFu64).to_u32() == dmeta
+            assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 1u16))
             on_shutdown()
         }
     }
@@ -6931,10 +6905,12 @@ test "rs_failed_deposit_insert_only_disk_rolls_back_without_dupe" {
                 aux_val: 0u64
             })
             assert on_hud_2d()
+            let _ = on_server_tick()
 
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| { f.deny_slot_write = true })
             marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert marrow.WorldRead.player_slot_get(pid, 0u16).amount == 1i64
             match rhk_try_claim_existing() {
                 .Ready { handle, persisted, slot } => {
@@ -7077,12 +7053,13 @@ test "rs_drive_close_defers_while_cursor_sync_pending" {
             })
             marrow.sim_set_slot_action(sim, "inv_28", marrow.SlotAction.PickupAll)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 1u16))
             assert marrow.stack_handle_is_empty(rlh_t_get_cursor(sim, pid))
 
             // Escape on on_client_tick retries, fails again, and defers closing without dropping the binding.
             marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
-            assert !on_client_tick()
+            assert on_client_tick()
             match rhk_try_claim_existing() {
                 .Ready { handle, persisted, slot } => {
                     let bv: RhkLiveBox = move slot
@@ -7115,23 +7092,22 @@ test "rs_drive_close_defers_while_cursor_sync_pending" {
                 _ => assert false,
             }
 
-            // Re-enable set_carried; next frame delivers the disk to the host cursor.
+            // Re-enable set_carried; the next server tick closes the screen and gives the disk back once.
             std.sync.Shared.with_mutex<RlhTestDropFault, ()>(fault, |mut f: RlhTestDropFault| { f.deny_carried = false })
             assert on_hud_2d()
-            let got: marrow.StackHandle = rlh_t_get_cursor(sim, pid)
-            assert got.amount == 1i64 && (got.aux_val & 0xFFFF_FFFFu64).to_u32() == dmeta
-            let calls_before_close: u32 = std.sync.Shared.with_mutex<RlhTestDropFault, u32>(fault, |mut f: RlhTestDropFault| -> u32 {
-                f.carried_calls
-            })
-
-            // Escape with an unchanged cursor does not resend set_carried and closes cleanly.
-            marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
-            assert on_client_tick()
-            marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
-            let calls_after_close: u32 = std.sync.Shared.with_mutex<RlhTestDropFault, u32>(fault, |mut f: RlhTestDropFault| -> u32 {
-                f.carried_calls
-            })
-            assert calls_after_close == calls_before_close
+            let _ = on_server_tick()
+            assert marrow.stack_handle_is_empty(rlh_t_get_cursor(sim, pid))
+            let disks: i64 = 0i64
+            let si: u16 = 0u16
+            while si < 36u16 {
+                let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, si)
+                if !marrow.stack_handle_is_empty(sh) {
+                    assert (sh.aux_val & 0xFFFF_FFFFu64).to_u32() == dmeta
+                    disks += sh.amount
+                }
+                si += 1u16
+            }
+            assert disks == 1i64
             match rhk_try_claim_existing() {
                 .Ready { handle, persisted, slot } => {
                     let bv: RhkLiveBox = move slot
@@ -7526,6 +7502,7 @@ test "rs_failed_deposit_stale_external_inventory_rolls_back_net_and_hud" {
             // B. HUD deposit rejected by host while ledger was stale at 10 -> chest stays empty.
             marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert std.sync.Shared.with_mutex<RlhTestDropFault, u32>(fault, |mut f: RlhTestDropFault| -> u32 { f.slot_write_calls }) == 2u32
             assert marrow.WorldRead.player_slot_get(pid, 0u16).amount == 1i64
             match rhk_try_claim_existing() {
@@ -7656,6 +7633,7 @@ test "rs_failed_deposit_external_overflow_rolls_back_and_preserves_prior" {
             // B. Empty overflow: failed HUD deposit of 1 iron leaves overflow empty.
             marrow.sim_set_slot_action(sim, "inv_27", marrow.SlotAction.QuickMove)
             assert on_hud_2d()
+            let _ = on_server_tick()
             assert std.sync.Shared.with_mutex<RlhTestDropFault, u32>(fault, |mut f: RlhTestDropFault| -> u32 { f.slot_write_calls }) == 2u32
             assert marrow.WorldRead.player_slot_get(pid, 0u16).amount == 1i64
             match rhk_try_claim_existing() {
@@ -7980,6 +7958,7 @@ test "rs_live_hooks_escape_single_tick_tap_and_held_edge" {
         assert !marrow.Input.key_down(marrow.KEY_ESCAPE)
         assert marrow.Input.key_just_pressed(marrow.KEY_ESCAPE)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
         assert std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
@@ -8002,6 +7981,7 @@ test "rs_live_hooks_escape_single_tick_tap_and_held_edge" {
         assert on_hud_2d()
         assert rs_live_state_snapshot().active_screen_id != 0u16
         on_input()
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         assert marrow.Save.cfg_get(RS_CFG_ACTIVE_SCREEN, "") == "0"
         marrow.sim_advance_frame(sim)
@@ -8031,6 +8011,7 @@ test "rs_live_hooks_escape_single_tick_tap_and_held_edge" {
         marrow.sim_advance_frame(sim)
         marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         marrow.sim_advance_frame(sim)
 
@@ -8064,6 +8045,7 @@ test "rs_live_hooks_escape_single_tick_tap_and_held_edge" {
         marrow.sim_advance_frame(sim)
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, true)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         marrow.sim_set_key(sim, marrow.KEY_ESCAPE, false)
         assert !on_client_tick()
@@ -8114,7 +8096,7 @@ test "rs_live_hooks_portbus_raw_stock_tag28_roundtrip_and_hydration" {
     wire.put_u64_le(mut payload, 12u64, raw_hash)
     wire.put_u32_le(mut payload, 20u64, 0u32)
     wire.put_i64_le(mut payload, 24u64, 12i64)
-    payload[32u64] = marrow.PORT_DOMAIN_ITEM
+    payload[32u64] = marrow.PORT_DOMAIN_ITEM.to_u8()
 
     provide { marrow.SimHost(sim) } {
         on_init()
@@ -8922,12 +8904,12 @@ test "rs_live_hooks_stateful_world_load_save_preserves_tag28" {
     wire.put_u64_le(mut payload, 12u64, raw_hash_a)
     wire.put_u32_le(mut payload, 20u64, meta_a)
     wire.put_i64_le(mut payload, 24u64, 12i64)
-    payload[32u64] = marrow.PORT_DOMAIN_ITEM
+    payload[32u64] = marrow.PORT_DOMAIN_ITEM.to_u8()
     wire.put_u64_le(mut payload, 33u64, item_b)
     wire.put_u64_le(mut payload, 41u64, raw_hash_b)
     wire.put_u32_le(mut payload, 49u64, meta_b)
     wire.put_i64_le(mut payload, 53u64, 45i64)
-    payload[61u64] = marrow.PORT_DOMAIN_ITEM
+    payload[61u64] = marrow.PORT_DOMAIN_ITEM.to_u8()
 
     let sf_key: resource.ResourceKey = resource.key_from_bits(item_a)
     let rssf_raw: Vec<u8> = rlh_t_v38_encode_rssf([(sf_key.bits, 7i64)])
@@ -9072,6 +9054,7 @@ test "rs_live_hooks_escape_tap_closes_single_layer_per_frame" {
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| { s.event_cancelled = false })
         on_input()
         assert std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool { s.event_cancelled })
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         marrow.sim_advance_frame(sim)
 
@@ -9102,6 +9085,7 @@ test "rs_live_hooks_escape_tap_closes_single_layer_per_frame" {
         marrow.sim_advance_frame(sim)
         marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         marrow.sim_advance_frame(sim)
 
@@ -9133,6 +9117,7 @@ test "rs_live_hooks_escape_tap_closes_single_layer_per_frame" {
         marrow.sim_advance_frame(sim)
         marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         marrow.sim_advance_frame(sim)
 
@@ -9165,6 +9150,7 @@ test "rs_live_hooks_escape_tap_closes_single_layer_per_frame" {
         marrow.sim_advance_frame(sim)
         marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
         assert on_client_tick()
+        let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
         on_shutdown()
     }

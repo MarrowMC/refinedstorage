@@ -11835,10 +11835,10 @@ priv fn rhk_base_id_is_interactive(base_id: u32) -> bool {
 /// Canonical 0-argument entrypoint for `HOOK_BLOCK_INTERACT`.
 /// Reads the live `marrow.Core.event_context()` when `hook_id != 0` (falling back to the staged
 /// `RS_SAVE_KEY_BLOCK_EVENT` blob only when `hook_id == 0`), checks `block_hash` (lazily
-/// hydrating interactive Refined Storage blocks within reach when absent from `RsNodePool`),
-/// checks reach against the live camera pose (or block center when unset), opens the matching
+/// hydrating interactive Refined Storage blocks when absent from `RsNodePool`), opens the matching
 /// screen or storage-block overlay, and notifies `marrow.WorldWrite.open_screen` so the host
-/// releases the cursor.
+/// releases the cursor. Minecraft has checked the reach of a live event. That of a staged one is
+/// checked here.
 pub fn on_block_interact() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     let _tick: u64 = marrow.Core.tick()
     let live: marrow.EventContext = marrow.Core.event_context()
