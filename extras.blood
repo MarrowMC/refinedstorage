@@ -1131,12 +1131,22 @@ priv fn p2_push_filter(mut out: std.bytes.Bytes, f: resource.ResourceFilter) fai
     out.push_byte(f.kind_mask)
     p2_push_i64_le(mut out, f.min_amount)
     p2_push_i64_le(mut out, f.max_amount)
-    p2_push_len(mut out, f.keys.len())?
-    p2_push_len(mut out, f.tag_ids.len())?
-    p2_push_len(mut out, f.mod_ids.len())?
+    let valid_keys: u64 = 0u64
     let ki: u64 = 0u64
     while ki < f.keys.len() {
-        out.push_u64_le(f.keys[ki].bits)
+        if !resource.key_is_empty(f.keys[ki]) {
+            valid_keys += 1u64
+        }
+        ki += 1u64
+    }
+    p2_push_len(mut out, valid_keys)?
+    p2_push_len(mut out, f.tag_ids.len())?
+    p2_push_len(mut out, f.mod_ids.len())?
+    ki = 0u64
+    while ki < f.keys.len() {
+        if !resource.key_is_empty(f.keys[ki]) {
+            out.push_u64_le(f.keys[ki].bits)
+        }
         ki += 1u64
     }
     let ti: u64 = 0u64
@@ -1472,10 +1482,12 @@ priv fn p2_read_filter(p: [u8], mut pos: u64) -> resource.ResourceFilter fails {
         let .Some(rk_bits) = prim.read_u64_le(p, pos) else { fail save.SaveError.Truncated }
         pos += 8u64
         let rk: resource.ResourceKey = resource.key_from_bits(rk_bits)
-        if !resource.key_is_valid(rk) {
-            fail save.SaveError.BadHeader
+        if !resource.key_is_empty(rk) {
+            if !resource.key_is_valid(rk) {
+                fail save.SaveError.BadHeader
+            }
+            resource.ResourceFilter.add_key(mut f, rk)
         }
-        resource.ResourceFilter.add_key(mut f, rk)
         ki += 1u64
     }
     p2_check_count(p, pos, ft, 4u64)?

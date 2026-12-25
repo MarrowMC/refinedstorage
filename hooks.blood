@@ -6062,7 +6062,12 @@ priv fn rhk_flush_pending_slot_writes(mut box_val: RhkLiveBox) -> bool needs { m
         }
         let ok: bool = false
         if !pid_blocked && w.pid != 0u32 && rhk_host_has_player(w.pid) {
-            if rhk_try_write_player_slot_raw(box_val.state.components, w.pid, w.mc_slot, w.stack, false) {
+            let had_debit: bool = rhk_any_host_carried_needs_debit(box_val, w.pid)
+            let cursor_ok: bool = !had_debit || rhk_try_debit_host_carried(mut box_val, w.pid)
+            if had_debit && cursor_ok {
+                any = true
+            }
+            if cursor_ok && rhk_try_write_player_slot_raw(box_val.state.components, w.pid, w.mc_slot, w.stack, false) {
                 let idx: u64 = w.inv_idx.to_u64()
                 if w.pid.to_u64() == box_val.state.local_session_player_id
                     && box_val.state.player_inv_slots_valid
@@ -6355,6 +6360,7 @@ priv fn rhk_flush_pending_ui_drops_ex(
     let pid: u32 = if pid_hint != 0u32 { pid_hint } else { box_val.state.local_session_player_id.to_u32() }
     let has_player: bool = pid != 0u32 && rhk_host_has_player(pid)
     let hold_for_writes: bool = box_val.pending_slot_writes.len() > 0u64
+    let hold_for_cursor: bool = rhk_any_host_carried_needs_debit(box_val, pid)
     let any: bool = false
     let i: u64 = 0u64
     while i < drops.len() {
@@ -6383,9 +6389,9 @@ priv fn rhk_flush_pending_ui_drops_ex(
             }
         }
         if !skip && !storage.SlotStack.is_empty(dropped) && dropped.count > 0i32 {
-            if hold_for_writes {
-                // Hold drops while a paired swap write is still retrying so a swap-then-drop
-                // cannot spawn items before the host accepts the source slot update.
+            if hold_for_writes || (hold_for_cursor && src < 0i32) {
+                // Hold drops while a paired swap write or host-cursor clear/shrink is still
+                // retrying so items cannot spawn before the host accepts the source debit.
                 rem_drops.push(dropped)
                 rem_srcs.push(src)
             } else if box_val.state.rlh_pending_drops.len() >= RLH_MAX_PENDING_DROPS {
@@ -6870,7 +6876,17 @@ priv fn rhk_rollback_unwritable_component(
                     rhk_reverse_storage_credit(mut st, rk, rem, ps.before_storage)
                 }
             }
-        } else if delta > 0i64 {
+        }
+        ni += 1u64
+    }
+    // Restore positive deltas in a second pass after draining all negative deltas so a
+    // cursor-vs-slot replacement frees `active_carried` before restoring `before_carried`.
+    ni = 0u64
+    while ni < net.len() {
+        let kb: u64 = net[ni].0
+        let delta: i64 = net[ni].1
+        if delta > 0i64 {
+            let rk: resource.ResourceKey = resource.key_from_bits(kb)
             let rem_add: i64 = rhk_restore_carried_shrink(mut st, ps.before_carried, rk, delta)
             if rem_add == 1i64 && rhk_try_remount_held_disk(mut st, rk, ps.has_before_drive, ps.before_drive) {
                 rem_add = 0i64
@@ -6887,6 +6903,44 @@ priv fn rhk_rollback_unwritable_component(
     }
 }
 
+/// Returns `true` when rolling back a failed credit of `after` (matching `before_carried`) cannot
+/// restore `before_carried` onto `active_carried` because another item would remain on the cursor
+/// even after subtracting this slot's debited `before` (for example after two clicks in one tick).
+priv fn rhk_slot_credit_needs_cursor_retry(
+    st: RsLiveState,
+    before_carried: storage.SlotStack,
+    before: resource.ResourceStack,
+    after: resource.ResourceStack,
+    cancelled_drop_amt: i64,
+) -> bool {
+    if storage.SlotStack.is_empty(before_carried) || resource.stack_is_empty(after) {
+        return false
+    }
+    if !rhk_slot_credits_key(before, after, after.key.bits)
+        || !rhk_carried_matches_key(st, before_carried, after.key)
+    {
+        return false
+    }
+    let cur_c: storage.SlotStack = rhk_get_active_carried(st)
+    if storage.SlotStack.is_empty(cur_c)
+        || (cur_c.item_hash == before_carried.item_hash && cur_c.meta_id == before_carried.meta_id)
+    {
+        return false
+    }
+    if resource.stack_is_empty(before) || !rhk_carried_matches_key(st, cur_c, before.key) {
+        return true
+    }
+    let removed: i64 = if after.key.bits != before.key.bits {
+        before.amount
+    } else if before.amount > after.amount {
+        before.amount - after.amount
+    } else {
+        0i64
+    }
+    let rem: i64 = if cancelled_drop_amt >= removed { 0i64 } else { removed - cancelled_drop_amt }
+    cur_c.count.to_i64() > rem
+}
+
 priv fn rhk_flush_hud_player_inv_deltas(
     mut box_val: RhkLiveBox,
     ps: RhkPendingHudSync,
@@ -6894,6 +6948,7 @@ priv fn rhk_flush_hud_player_inv_deltas(
     cswaps: [RgsPendingContainerSwap],
     dropped_by_slot: [i64; 36],
     drop_src_mask: u64,
+    cursor_blocked_stack: storage.SlotStack,
     mut cancel_drop_by_slot: [i64; 36],
     mut rolled_back_out: bool,
 ) -> bool needs { marrow.WorldWrite } {
@@ -7320,7 +7375,12 @@ priv fn rhk_flush_hud_player_inv_deltas(
                 i += 1u64
                 continue
             }
+            let blocked_by_cursor: bool = !storage.SlotStack.is_empty(cursor_blocked_stack)
+                && !resource.stack_is_empty(after)
+                && rhk_slot_credits_key(before, after, after.key.bits)
+                && rhk_carried_matches_key(box_val.state, cursor_blocked_stack, after.key)
             let wrote: bool = !unwritable
+                && !blocked_by_cursor
                 && rhk_try_write_player_slot_raw(box_val.state.components, ps.pid, mc_slot, out_sh, same_raw_slot)
             if wrote {
                 let is_raw: bool = rhk_is_raw_host_hash(box_val.state.grid.meta, out_sh)
@@ -7363,16 +7423,6 @@ priv fn rhk_flush_hud_player_inv_deltas(
                 && rhk_try_revert_container_swap(mut box_val.state, cswaps, i, before, ps.pulled_raw[i], after)
             {
                 rolled_back = true
-            } else if !unwritable && ((swap_mask | cswap_mask) & bit) != 0u64 {
-                box_val.pending_slot_writes.push(RhkPendingSlotWrite {
-                    pid: ps.pid
-                    inv_idx: i.to_u8()
-                    mc_slot: mc_slot
-                    prev_stack: prev_sh
-                    stack: out_sh
-                    max_stack: out_max
-                })
-                expected_host_raw[i] = out_sh
             } else {
                 let net_removed: i64 = if resource.stack_is_empty(before) {
                     0i64
@@ -7384,22 +7434,38 @@ priv fn rhk_flush_hud_player_inv_deltas(
                     0i64
                 }
                 let cancel_d: i64 = if dropped_by_slot[i] < net_removed { dropped_by_slot[i] } else { net_removed }
-                cancel_drop_by_slot[i] = cancel_d
-                rhk_rollback_failed_player_slot_ex(
-                    mut box_val.state,
-                    i,
-                    before,
-                    ps.pulled_raw[i],
-                    after,
-                    true,
-                    ps.before_storage,
-                    true,
-                    ps.before_carried,
-                    ps.has_before_drive,
-                    ps.before_drive,
-                    cancel_d,
-                )
-                rolled_back = true
+                let defer_write: bool = !unwritable
+                    && (blocked_by_cursor
+                        || ((swap_mask | cswap_mask) & bit) != 0u64
+                        || rhk_slot_credit_needs_cursor_retry(box_val.state, ps.before_carried, before, after, cancel_d))
+                if defer_write {
+                    box_val.pending_slot_writes.push(RhkPendingSlotWrite {
+                        pid: ps.pid
+                        inv_idx: i.to_u8()
+                        mc_slot: mc_slot
+                        prev_stack: prev_sh
+                        stack: out_sh
+                        max_stack: out_max
+                    })
+                    expected_host_raw[i] = out_sh
+                } else {
+                    cancel_drop_by_slot[i] = cancel_d
+                    rhk_rollback_failed_player_slot_ex(
+                        mut box_val.state,
+                        i,
+                        before,
+                        ps.pulled_raw[i],
+                        after,
+                        true,
+                        ps.before_storage,
+                        true,
+                        ps.before_carried,
+                        ps.has_before_drive,
+                        ps.before_drive,
+                        cancel_d,
+                    )
+                    rolled_back = true
+                }
             }
             i += 1u64
         }
@@ -7468,21 +7534,19 @@ priv fn rhk_flush_pending_srv_inv_sync(mut box_val: RhkLiveBox) -> bool needs { 
         }
         di += 1u64
     }
-    // Clear or shrink a host-synced cursor stack before writing slot credits so a ring-full
-    // fault after the first write cannot leave the same items in both the cursor and a slot.
+    // Clear or shrink a host-synced cursor stack (including cycle-breaking a different-key
+    // cursor-vs-slot replacement to empty) before writing slot credits/replacements so a
+    // ring-full or rejected set_carried fault cannot leave the same item in both cursor and slot.
     let pre_aborted: bool = false
-    if box_val.has_last_synced_carried
-        && box_val.last_synced_carried_pid == ps.pid
-        && !storage.SlotStack.is_empty(box_val.last_synced_carried)
-    {
+    let cursor_blocked_stack: storage.SlotStack = storage.SlotStack.empty()
+    if rhk_host_carried_needs_debit(box_val, ps.pid) {
         let host_c: storage.SlotStack = box_val.last_synced_carried
-        let want_c: storage.SlotStack = rhk_get_active_carried(box_val.state)
-        let is_clear_or_shrink: bool = storage.SlotStack.is_empty(want_c)
-            || (want_c.item_hash == host_c.item_hash
-                && want_c.meta_id == host_c.meta_id
-                && want_c.count < host_c.count)
-        if is_clear_or_shrink && !rhk_sync_active_carried(mut box_val, ps.pid) {
-            if pswaps.len() == 0u64 && cswaps.len() == 0u64 && drop_src_mask == 0u64 {
+        if !rhk_try_debit_host_carried(mut box_val, ps.pid) {
+            if pswaps.len() == 0u64
+                && cswaps.len() == 0u64
+                && drop_src_mask == 0u64
+                && box_val.ui_state.pending_dropped_items.len() == 0u64
+            {
                 let all_chg: u64 = 0u64
                 let ci_p: u64 = 0u64
                 while ci_p < RS_PLAYER_INV_SLOTS.to_u64() {
@@ -7501,6 +7565,9 @@ priv fn rhk_flush_pending_srv_inv_sync(mut box_val: RhkLiveBox) -> bool needs { 
                     pre_aborted = true
                 }
             }
+            if !pre_aborted {
+                cursor_blocked_stack = host_c
+            }
         }
     }
     let cancel_drop_by_slot: [i64; 36] = [0i64; 36]
@@ -7515,6 +7582,7 @@ priv fn rhk_flush_pending_srv_inv_sync(mut box_val: RhkLiveBox) -> bool needs { 
             cswaps.view_of(),
             dropped_by_slot,
             drop_src_mask,
+            cursor_blocked_stack,
             mut cancel_drop_by_slot,
             mut inv_rolled_back,
         )
@@ -7803,6 +7871,7 @@ priv fn rhk_settle_leaving_player_deferred_carried(
                 // `Mc264Adapter.onPlayerLeave` calls `returnCarriedInventoryMenuItem` right after
                 // `HOOK_PLAYER_LEAVE`, returning `e.host_stack`. Refund/drop only any unsynced
                 // delta not held by the host and never re-queue `e.host_stack`.
+                rhk_cancel_pending_cursor_drops(mut box_val.ui_state, e.host_stack, e.stack)
                 let delta: storage.SlotStack = rhk_unsynced_carried_delta(e.stack, e.host_stack)
                 if !storage.SlotStack.is_empty(delta) {
                     if has_player {
@@ -8025,6 +8094,7 @@ priv fn rhk_refund_carried_stack_for(
                     }
                     let out_meta: u32 = (out_sh.aux_val & 0xFFFF_FFFFu64).to_u32()
                     let can_push: bool = !opaque_slot
+                        && (marrow.stack_handle_is_empty(out_sh) || out_meta != storage.META_ID_INVALID)
                         && (same_raw_slot || !rlh_is_unresolved_raw_bridge_key(box_val.state, after.key.bits))
                         && (same_raw_slot
                             || marrow.stack_handle_is_empty(out_sh)
@@ -9602,6 +9672,154 @@ priv fn rhk_has_pending_carried_sync(box_val: RhkLiveBox) -> bool {
         && rhk_get_active_carried(box_val.state) != box_val.last_synced_carried
 }
 
+/// Returns `true` when `pid`'s host-synced cursor holds items that `active_carried` no longer
+/// holds (clear, same-key shrink, or different-key replacement).
+priv fn rhk_host_carried_needs_debit(box_val: RhkLiveBox, pid: u32) -> bool {
+    if pid == 0u32
+        || !box_val.has_last_synced_carried
+        || box_val.last_synced_carried_pid != pid
+        || storage.SlotStack.is_empty(box_val.last_synced_carried)
+    {
+        return false
+    }
+    let host_c: storage.SlotStack = box_val.last_synced_carried
+    let want_c: storage.SlotStack = rhk_get_active_carried(box_val.state)
+    if storage.SlotStack.is_empty(want_c) {
+        return true
+    }
+    if want_c.item_hash != host_c.item_hash || want_c.meta_id != host_c.meta_id {
+        return true
+    }
+    want_c.count < host_c.count
+}
+
+priv fn rhk_deferred_carried_needs_debit(e: RhkDeferredCarried) -> bool {
+    if !e.on_host || storage.SlotStack.is_empty(e.host_stack) {
+        return false
+    }
+    storage.SlotStack.is_empty(e.stack)
+        || e.stack.item_hash != e.host_stack.item_hash
+        || e.stack.meta_id != e.host_stack.meta_id
+        || e.stack.count < e.host_stack.count
+}
+
+priv fn rhk_any_host_carried_needs_debit(box_val: RhkLiveBox, pid: u32) -> bool {
+    if pid == 0u32 {
+        return false
+    }
+    if rhk_host_carried_needs_debit(box_val, pid) {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < box_val.pending_host_carried.len() {
+        let e: RhkDeferredCarried = box_val.pending_host_carried[i]
+        if e.pid == pid && rhk_deferred_carried_needs_debit(e) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Clears or shrinks `pid`'s host-synced cursor (and any `on_host` deferred entry) when it holds
+/// items not retained by `active_carried`. For a different-key replacement, clears the host cursor
+/// to empty without publishing the new stack yet so slot writes execute with no duplicate window.
+priv fn rhk_try_debit_host_carried(mut box_val: RhkLiveBox, pid: u32) -> bool needs { marrow.WorldWrite } {
+    if pid == 0u32 {
+        return true
+    }
+    if rhk_host_carried_needs_debit(box_val, pid) {
+        let host_c: storage.SlotStack = box_val.last_synced_carried
+        let want_c: storage.SlotStack = rhk_get_active_carried(box_val.state)
+        let is_same_shrink: bool = !storage.SlotStack.is_empty(want_c)
+            && want_c.item_hash == host_c.item_hash
+            && want_c.meta_id == host_c.meta_id
+            && want_c.count < host_c.count
+        if is_same_shrink {
+            if !rhk_sync_active_carried(mut box_val, pid) {
+                return false
+            }
+        } else if marrow.WorldWrite.set_carried(pid, marrow.stack_handle_empty()) {
+            box_val.last_synced_carried = storage.SlotStack.empty()
+        } else {
+            return false
+        }
+    }
+    let i: u64 = 0u64
+    while i < box_val.pending_host_carried.len() {
+        let e: RhkDeferredCarried = box_val.pending_host_carried[i]
+        if e.pid == pid && rhk_deferred_carried_needs_debit(e) {
+            if !marrow.WorldWrite.set_carried(pid, marrow.stack_handle_empty()) {
+                return false
+            }
+            box_val.pending_host_carried[i] = RhkDeferredCarried {
+                pid: e.pid
+                on_host: false
+                stack: e.stack
+                host_stack: storage.SlotStack.empty()
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Cancels held non-player-slot (`src < 0`) UI drops matching the un-cleared portion of
+/// `host_stack` when a player leaves and the host returns `host_stack` from its own cursor.
+priv fn rhk_cancel_pending_cursor_drops(
+    mut ui_st: RsGuiSdkUiState,
+    host_stack: storage.SlotStack,
+    active_carried: storage.SlotStack,
+) {
+    if storage.SlotStack.is_empty(host_stack) || ui_st.pending_dropped_items.len() == 0u64 {
+        return
+    }
+    let kept: i64 = if !storage.SlotStack.is_empty(active_carried)
+        && active_carried.item_hash == host_stack.item_hash
+        && active_carried.meta_id == host_stack.meta_id
+    {
+        active_carried.count.to_i64()
+    } else {
+        0i64
+    }
+    let rem: i64 = host_stack.count.to_i64() - kept
+    if rem <= 0i64 {
+        return
+    }
+    let drops: Vec<storage.SlotStack> =
+        std.mem.replace(mut ui_st.pending_dropped_items, Vec.new<storage.SlotStack>())
+    let srcs: Vec<i32> =
+        std.mem.replace(mut ui_st.pending_drop_player_slots, Vec.new<i32>())
+    let keep_d: Vec<storage.SlotStack> = Vec.new<storage.SlotStack>()
+    let keep_s: Vec<i32> = Vec.new<i32>()
+    let i: u64 = 0u64
+    while i < drops.len() {
+        let d: storage.SlotStack = drops[i]
+        let src: i32 = if i < srcs.len() { srcs[i] } else { -1i32 }
+        if rem > 0i64
+            && src < 0i32
+            && !storage.SlotStack.is_empty(d)
+            && d.item_hash == host_stack.item_hash
+            && d.meta_id == host_stack.meta_id
+        {
+            let dcnt: i64 = d.count.to_i64()
+            let take: i64 = if rem < dcnt { rem } else { dcnt }
+            rem -= take
+            let left: i64 = dcnt - take
+            if left > 0i64 {
+                keep_d.push(storage.SlotStack.new(d.item_hash, left.to_i32(), d.max_stack, d.meta_id))
+                keep_s.push(src)
+            }
+        } else {
+            keep_d.push(d)
+            keep_s.push(src)
+        }
+        i += 1u64
+    }
+    ui_st.pending_dropped_items = move keep_d
+    ui_st.pending_drop_player_slots = move keep_s
+}
+
 priv fn rhk_clear_synced_carried(mut box_val: RhkLiveBox) {
     box_val.has_last_synced_carried = false
     box_val.last_synced_carried_pid = 0u32
@@ -10220,31 +10438,10 @@ priv fn rhk_rollback_failed_player_slot_ex(
     cancelled_drop_amt: i64,
 ) {
     rhk_restore_local_player_slot(mut st, slot_idx, before, raw_before)
-    if !resource.stack_is_empty(after) {
-        let added: i64 = if resource.stack_is_empty(before) || after.key.bits != before.key.bits {
-            after.amount
-        } else if after.amount > before.amount {
-            after.amount - before.amount
-        } else {
-            0i64
-        }
-        if added > 0i64 {
-            let rem_add: i64 = if has_before_carried {
-                rhk_restore_carried_shrink(mut st, before_carried, after.key, added)
-            } else {
-                added
-            }
-            if rem_add == 1i64 && resource.stack_is_empty(before) && rhk_try_remount_held_disk(mut st, after.key, has_before_drive, before_drive) {
-                // Remounted unmounted storage disk back into the open Disk Drive.
-            } else if rem_add > 0i64 {
-                let put_back: i64 = insert_no_void(mut st.world.storage, after.key, rem_add)
-                let rem: i64 = rem_add - put_back
-                if rem > 0i64 {
-                    rlh_bag_add(mut st.world.overflow_items, after.key.bits, rem)
-                }
-            }
-        }
-    }
+    // Undo `before` (removed) BEFORE `after` (added) so a failed cursor-vs-slot replacement
+    // (`before_carried = A`, `slot: B -> A`, `cur_carried = B`) clears `B` off `active_carried`
+    // before `rhk_restore_carried_shrink` puts `A` back onto the cursor instead of spilling `A`
+    // into storage or `overflow_items`.
     if !resource.stack_is_empty(before) {
         let removed: i64 = if resource.stack_is_empty(after) || after.key.bits != before.key.bits {
             before.amount
@@ -10298,6 +10495,31 @@ priv fn rhk_rollback_failed_player_slot_ex(
                 // Unmounted newly inserted storage disk after host slot clear failed.
             } else if has_before_storage {
                 rhk_reverse_storage_credit(mut st, before.key, rem, before_storage)
+            }
+        }
+    }
+    if !resource.stack_is_empty(after) {
+        let added: i64 = if resource.stack_is_empty(before) || after.key.bits != before.key.bits {
+            after.amount
+        } else if after.amount > before.amount {
+            after.amount - before.amount
+        } else {
+            0i64
+        }
+        if added > 0i64 {
+            let rem_add: i64 = if has_before_carried {
+                rhk_restore_carried_shrink(mut st, before_carried, after.key, added)
+            } else {
+                added
+            }
+            if rem_add == 1i64 && resource.stack_is_empty(before) && rhk_try_remount_held_disk(mut st, after.key, has_before_drive, before_drive) {
+                // Remounted unmounted storage disk back into the open Disk Drive.
+            } else if rem_add > 0i64 {
+                let put_back: i64 = insert_no_void(mut st.world.storage, after.key, rem_add)
+                let rem: i64 = rem_add - put_back
+                if rem > 0i64 {
+                    rlh_bag_add(mut st.world.overflow_items, after.key.bits, rem)
+                }
             }
         }
     }
@@ -10562,9 +10784,12 @@ priv fn rhk_on_hud_2d_body(
     let before_storage: RhkStorageSnap = rhk_empty_storage_snap()
     let before_drive: [Option<u32>; 8] = [Option<u32>.None; 8]
     let has_before_drive: bool = false
+    let awaiting_carried_retry: bool = box_val.pending_srv_inv_sync.is_none()
+        && rhk_has_pending_carried_sync(box_val)
     let pulled_this_frame: bool = has_player
         && box_val.pending_srv_inv_sync.is_none()
         && box_val.pending_slot_writes.len() == 0u64
+        && !awaiting_carried_retry
     if pulled_this_frame {
         rhk_pull_player_inv(pid, mut box_val.state, mut pulled_inv, mut pulled_raw)
         before_storage = rhk_snapshot_before_storage(mut box_val.state, pulled_inv)
@@ -10611,8 +10836,8 @@ priv fn rhk_on_hud_2d_body(
     }
     let delta_len_before: u64 = box_val.state.pending_deltas.len()
     let dropped_before: u64 = box_val.state.dropped_deltas
-    let res: RsActiveSdkRenderResult = if box_val.pending_slot_writes.len() > 0u64 {
-        // Render without applying new slot mutations while a failed swap write is awaiting retry.
+    let res: RsActiveSdkRenderResult = if box_val.pending_slot_writes.len() > 0u64 || awaiting_carried_retry {
+        // Render without applying new slot mutations while a failed slot or cursor write awaits retry.
         if box_val.ui_state.overlay == RsGuiSdkOverlay.None && box_val.state.active_screen == RsActiveScreen.Grid {
             rs_gui_sdk_sync_grid_from_storage(mut box_val.state)
         }
@@ -10758,6 +10983,7 @@ priv fn rhk_apply_net_action_pkt(
     if sender_id == 0u32
         || !rhk_host_has_player(sender_id)
         || rhk_has_pending_slot_writes_for_player(box_val, sender_id)
+        || (sender_id.to_u64() == box_val.state.local_session_player_id && rhk_has_pending_carried_sync(box_val))
     {
         box_val.state.rejected_clicks += 1u32
         return false
@@ -10820,6 +11046,9 @@ priv fn rhk_apply_net_action_pkt(
     let rolled_back: bool = false
     let pushed: bool = false
     if ok {
+        if is_local && rhk_host_carried_needs_debit(box_val, sender_id) {
+            let _: bool = rhk_try_debit_host_carried(mut box_val, sender_id)
+        }
         pushed = rhk_push_player_inv_deltas_ex(
             sender_id,
             mut box_val.state,
@@ -12310,6 +12539,9 @@ priv fn rhk_on_player_leave_body(
                 }
                 let car: storage.SlotStack = rhk_get_active_carried(box_val.state)
                 rhk_set_active_carried(mut box_val.state, storage.SlotStack.empty())
+                if host_had_carried {
+                    rhk_cancel_pending_cursor_drops(mut box_val.ui_state, host_stack, car)
+                }
                 let delta: storage.SlotStack = if host_had_carried {
                     rhk_unsynced_carried_delta(car, host_stack)
                 } else {
@@ -12347,6 +12579,11 @@ priv fn rhk_on_player_leave_body(
         }
         if leaving_pid == marrow.LOCAL_PLAYER_ID && carried_owner_pid != eff_pid {
             if rhk_settle_leaving_player_deferred_carried(mut box_val, carried_owner_pid) {
+                changed = true
+            }
+        }
+        if box_val.ui_state.pending_dropped_items.len() > 0u64 {
+            if rhk_flush_pending_ui_drops(mut box_val, eff_pid, 0u64) {
                 changed = true
             }
         }
@@ -12782,6 +13019,17 @@ priv fn rhk_on_world_save_body(
         // so a reload cannot silently discard in-flight credits or duplicate deferred carried items.
         rhk_settle_all_pending_slot_writes(mut box_val)
         box_val.dirty = true
+    }
+    if box_val.pending_slot_writes.len() == 0u64
+        && box_val.has_last_synced_carried
+        && storage.SlotStack.is_empty(box_val.last_synced_carried)
+        && !storage.SlotStack.is_empty(rhk_get_active_carried(box_val.state))
+    {
+        // Host cursor was already cleared while `set_carried` for `active_carried` stayed blocked;
+        // refund/queue it into `rlh_pending_drops` so a direct save + reload cannot lose it.
+        if rhk_refund_active_carried(mut box_val) {
+            box_val.dirty = true
+        }
     }
     rhk_flush_pending_reload_carried(mut box_val, false)
     if box_val.pending_slot_writes.len() == 0u64 && rlh_has_uncommitted_session_slots(box_val.state) {
