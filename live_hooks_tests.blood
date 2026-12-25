@@ -6247,7 +6247,8 @@ test "rs_legacy_component_ids_remap_to_blood_range_on_load" {
                     assert !component.ComponentInternTable.contains(bv.state.components, 3u32)
                     assert !component.ComponentInternTable.contains(bv.state.components, 4u32)
                     assert !component.ComponentInternTable.contains(bv.state.components, 5u32)
-                    assert component.ComponentInternTable.contains(bv.state.components, 6u32)
+                    // The host's own ID 6 ended with its session, so the entry is not kept under it.
+                    assert !component.ComponentInternTable.contains(bv.state.components, 6u32)
                     assert component.ComponentInternTable.contains(bv.state.components, 0x8000_0000u32)
 
                     let .Some(dm) = component.ComponentInternTable.lookup_id_by_bytes(bv.state.components, disk_raw.view_of()) else {
@@ -9152,6 +9153,80 @@ test "rs_live_hooks_escape_tap_closes_single_layer_per_frame" {
         assert on_client_tick()
         let _ = on_server_tick()
         assert rs_live_state_snapshot().active_screen_id == 0u16
+        on_shutdown()
+    }
+}
+
+priv fn rlh_t_damage_patch(damage: i32) -> Vec<u8> {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    component.ComponentPatch.set_key(mut p, component.KEY_DAMAGE, component.encode_i32_payload(damage).view_of())
+    component.encode_patch_checked(p) ?? Vec.new<u8>()
+}
+
+test "rs_foreign_components_follow_their_item_across_a_reload" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let raw_a: Vec<u8> = rlh_t_damage_patch(5i32)
+    let raw_b: Vec<u8> = rlh_t_damage_patch(9i32)
+    let mid_a: u32 = 0u32
+    let mid_b: u32 = 0u32
+    provide { marrow.SimHost(sim) } {
+        mid_a = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        mid_b = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+        assert mid_a != 0u32 && mid_b != 0u32 && mid_a != mid_b
+        on_init()
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+        assert rs_hooks_world_save(seed)
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let tool: content.CanonicalKey = rs_canonical_vanilla_key("diamond_pickaxe")
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, rs_canonical_to_resource_key(tool, mid_a), 1i64, false) == 1i64
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, rs_canonical_to_resource_key(tool, mid_b), 2i64, false) == 2i64
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        // Leaving the world: the host forgets every ID and hands them out again in another order.
+        assert on_world_save()
+        reset_rs_live_state()
+    }
+    marrow.sim_clear_interned_components(sim)
+    provide { marrow.SimHost(sim) } {
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+        assert on_world_load()
+        let found_a: bool = false
+        let found_b: bool = false
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let i: u64 = 0u64
+                while i < bv.state.world.storage.view.keys.len() {
+                    let kb: u64 = bv.state.world.storage.view.keys[i]
+                    if kb != 0u64 && kb != 0xFFFF_FFFF_FFFF_FFFFu64 {
+                        let out: [u8; 256] = [0u8; 256]
+                        let n: i64 = marrow.WorldRead.component_export(resource.key_meta_hash(resource.key_from_bits(kb)), mut out)
+                        assert n > 0i64
+                        let amt: i64 = bv.state.world.storage.view.amounts[i]
+                        if std.bytes.eq(out[0u64..n.to_u64()], raw_a.view_of()) {
+                            assert amt == 1i64
+                            found_a = true
+                        } else {
+                            assert std.bytes.eq(out[0u64..n.to_u64()], raw_b.view_of())
+                            assert amt == 2i64
+                            found_b = true
+                        }
+                    }
+                    i += 1u64
+                }
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        assert found_a && found_b
         on_shutdown()
     }
 }

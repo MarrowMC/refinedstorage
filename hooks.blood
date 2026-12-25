@@ -3231,37 +3231,38 @@ priv struct RhkCompEntry {
     pub tier: u8
 }
 
-priv fn rhk_remap_meta_u32(remap: Map<u32, u32>, mid: u32) -> u32 {
+priv fn rhk_remap_meta_u32(remap: Map<u32, u32>, mut seen: Set<u32>, mid: u32) -> u32 {
     if mid == 0u32 {
         return 0u32
     }
+    let _: bool = seen.insert(mid)
     remap.get_cloned(mid) ?? mid
 }
 
-priv fn rhk_remap_key(remap: Map<u32, u32>, key: resource.ResourceKey) -> resource.ResourceKey {
+priv fn rhk_remap_key(remap: Map<u32, u32>, mut seen: Set<u32>, key: resource.ResourceKey) -> resource.ResourceKey {
     if key.bits == 0u64 || resource.key_kind_raw(key) != 0u8 {
         return key
     }
     let mid: u32 = resource.key_meta_hash(key)
-    let nm: u32 = rhk_remap_meta_u32(remap, mid)
+    let nm: u32 = rhk_remap_meta_u32(remap, mut seen, mid)
     if nm == mid { key } else { resource.key_with_meta(key, nm) }
 }
 
-priv fn rhk_remap_key_bits(remap: Map<u32, u32>, kb: u64) -> u64 {
+priv fn rhk_remap_key_bits(remap: Map<u32, u32>, mut seen: Set<u32>, kb: u64) -> u64 {
     if kb == 0u64 {
         return 0u64
     }
-    rhk_remap_key(remap, resource.key_from_bits(kb)).bits
+    rhk_remap_key(remap, mut seen, resource.key_from_bits(kb)).bits
 }
 
-priv fn rhk_remap_ledger(mut ledger: resource.StorageLedger, remap: Map<u32, u32>) -> bool {
+priv fn rhk_remap_ledger(mut ledger: resource.StorageLedger, remap: Map<u32, u32>, mut seen: Set<u32>) -> bool {
     let n: u64 = ledger.keys.len()
     let changed: bool = false
     let i: u64 = 0u64
     while i < n {
         let kb: u64 = ledger.keys[i]
         if kb != 0u64 && kb != 0xFFFF_FFFF_FFFF_FFFFu64 {
-            if rhk_remap_key_bits(remap, kb) != kb {
+            if rhk_remap_key_bits(remap, mut seen, kb) != kb {
                 changed = true
                 break
             }
@@ -3278,7 +3279,7 @@ priv fn rhk_remap_ledger(mut ledger: resource.StorageLedger, remap: Map<u32, u32
         if kb != 0u64 && kb != 0xFFFF_FFFF_FFFF_FFFFu64 {
             let amt: i64 = ledger.amounts[i]
             let res: i64 = ledger.reserved[i]
-            let nk: resource.ResourceKey = rhk_remap_key(remap, resource.key_from_bits(kb))
+            let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, resource.key_from_bits(kb))
             if amt > 0i64 {
                 let _: i64 = resource.StorageLedger.insert(mut fresh, nk, amt)
             }
@@ -3292,21 +3293,21 @@ priv fn rhk_remap_ledger(mut ledger: resource.StorageLedger, remap: Map<u32, u32
     true
 }
 
-priv fn rhk_remap_filter(mut filter: resource.ResourceFilter, remap: Map<u32, u32>) {
+priv fn rhk_remap_filter(mut filter: resource.ResourceFilter, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let i: u64 = 0u64
     while i < filter.keys.len() {
-        filter.keys[i] = rhk_remap_key(remap, filter.keys[i])
+        filter.keys[i] = rhk_remap_key(remap, mut seen, filter.keys[i])
         i += 1u64
     }
 }
 
-priv fn rhk_remap_inventory(mut inv: resource.Inventory, remap: Map<u32, u32>) {
+priv fn rhk_remap_inventory(mut inv: resource.Inventory, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let n: u64 = resource.Inventory.slot_count(inv)
     let i: u64 = 0u64
     while i < n {
         let s: resource.ResourceStack = resource.Inventory.get(inv, i)
         if !resource.stack_is_empty(s) {
-            let nk: resource.ResourceKey = rhk_remap_key(remap, s.key)
+            let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, s.key)
             if nk.bits != s.key.bits {
                 resource.Inventory.set(mut inv, i, resource.stack_new(nk, s.amount))
             }
@@ -3315,14 +3316,22 @@ priv fn rhk_remap_inventory(mut inv: resource.Inventory, remap: Map<u32, u32>) {
     }
 }
 
-priv fn rhk_remap_bag(mut bag: Vec<(u64, i64)>, remap: Map<u32, u32>) {
+priv fn rhk_remap_bag(mut bag: Vec<(u64, i64)>, remap: Map<u32, u32>, mut seen: Set<u32>) {
     if bag.len() == 0u64 {
+        return
+    }
+    if remap.len() == 0u64 {
+        let ni: u64 = 0u64
+        while ni < bag.len() {
+            let _: u64 = rhk_remap_key_bits(remap, mut seen, bag[ni].0)
+            ni += 1u64
+        }
         return
     }
     let old: Vec<(u64, i64)> = std.mem.replace(mut bag, Vec.new<(u64, i64)>())
     let i: u64 = 0u64
     while i < old.len() {
-        let nk: u64 = rhk_remap_key_bits(remap, old[i].0)
+        let nk: u64 = rhk_remap_key_bits(remap, mut seen, old[i].0)
         rlh_bag_add(mut bag, nk, old[i].1)
         i += 1u64
     }
@@ -3342,14 +3351,14 @@ priv fn rhk_sort_pairs_by_key(mut bag: Vec<(u64, i64)>) {
     }
 }
 
-priv fn rhk_remap_disk(mut disk: storage.StorageDisk, remap: Map<u32, u32>) {
-    if rhk_remap_ledger(mut disk.ledger, remap) {
+priv fn rhk_remap_disk(mut disk: storage.StorageDisk, remap: Map<u32, u32>, mut seen: Set<u32>) {
+    if rhk_remap_ledger(mut disk.ledger, remap, mut seen) {
         disk.dirty = true
     }
-    rhk_remap_filter(mut disk.filter, remap)
+    rhk_remap_filter(mut disk.filter, remap, mut seen)
 }
 
-priv fn rhk_remap_opt_disk_vec(mut slots: Vec<Option<storage.StorageDisk>>, remap: Map<u32, u32>) {
+priv fn rhk_remap_opt_disk_vec(mut slots: Vec<Option<storage.StorageDisk>>, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let n: u64 = slots.len()
     if n == 0u64 {
         return
@@ -3373,7 +3382,7 @@ priv fn rhk_remap_opt_disk_vec(mut slots: Vec<Option<storage.StorageDisk>>, rema
         }
         if popped is .Some(slot) {
             if slot is .Some(d) {
-                rhk_remap_disk(mut d, remap)
+                rhk_remap_disk(mut d, remap, mut seen)
                 slots.push(.Some(move d))
             } else {
                 slots.push(.None)
@@ -3382,7 +3391,7 @@ priv fn rhk_remap_opt_disk_vec(mut slots: Vec<Option<storage.StorageDisk>>, rema
     }
 }
 
-priv fn rhk_remap_config_card(mut card: ConfigurationCard, remap: Map<u32, u32>) -> bool {
+priv fn rhk_remap_config_card(mut card: ConfigurationCard, remap: Map<u32, u32>, mut seen: Set<u32>) -> bool {
     let fc: u64 = if card.snapshot.filter_count.to_u64() > CONFIG_CARD_MAX_FILTERS {
         CONFIG_CARD_MAX_FILTERS
     } else {
@@ -3392,7 +3401,7 @@ priv fn rhk_remap_config_card(mut card: ConfigurationCard, remap: Map<u32, u32>)
     let i: u64 = 0u64
     while i < fc {
         let fk: resource.ResourceKey = card.snapshot.filters[i]
-        let nk: resource.ResourceKey = rhk_remap_key(remap, fk)
+        let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, fk)
         if nk.bits != fk.bits {
             card.snapshot.filters[i] = nk
             changed = true
@@ -3402,13 +3411,13 @@ priv fn rhk_remap_config_card(mut card: ConfigurationCard, remap: Map<u32, u32>)
     changed
 }
 
-priv fn rhk_remap_recipe_index(mut recipes: craft.RecipeIndex, remap: Map<u32, u32>) -> bool {
+priv fn rhk_remap_recipe_index(mut recipes: craft.RecipeIndex, remap: Map<u32, u32>, mut seen: Set<u32>) -> bool {
     let changed: bool = false
     let i: u64 = 0u64
     while i < recipes.ingredients.len() {
         let ing: craft.Ingredient = recipes.ingredients[i]
         if !ing.is_tag && ing.key_or_tag != 0u64 {
-            let nk: u64 = rhk_remap_key_bits(remap, ing.key_or_tag)
+            let nk: u64 = rhk_remap_key_bits(remap, mut seen, ing.key_or_tag)
             if nk != ing.key_or_tag {
                 let next_ing: craft.Ingredient = ing
                 next_ing.key_or_tag = nk
@@ -3422,7 +3431,7 @@ priv fn rhk_remap_recipe_index(mut recipes: craft.RecipeIndex, remap: Map<u32, u
     while i < recipes.outputs.len() {
         let o: craft.Output = recipes.outputs[i]
         if o.key != 0u64 {
-            let nk: u64 = rhk_remap_key_bits(remap, o.key)
+            let nk: u64 = rhk_remap_key_bits(remap, mut seen, o.key)
             if nk != o.key {
                 let next_o: craft.Output = o
                 next_o.key = nk
@@ -3438,12 +3447,12 @@ priv fn rhk_remap_recipe_index(mut recipes: craft.RecipeIndex, remap: Map<u32, u
     changed
 }
 
-priv fn rhk_remap_grid(mut view: GridView, remap: Map<u32, u32>) {
+priv fn rhk_remap_grid(mut view: GridView, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let changed: bool = false
     let i: u64 = 0u64
     while i < view.entries.len() {
         let kb: u64 = view.entries[i].key_bits
-        if rhk_remap_key_bits(remap, kb) != kb {
+        if rhk_remap_key_bits(remap, mut seen, kb) != kb {
             changed = true
             break
         }
@@ -3478,7 +3487,7 @@ priv fn rhk_remap_grid(mut view: GridView, remap: Map<u32, u32>) {
         let was_craft: bool = idx < old_flags.len() && old_flags[idx]
         idx += 1u64
         if popped is .Some(e) {
-            let nk: u64 = rhk_remap_key_bits(remap, e.key_bits)
+            let nk: u64 = rhk_remap_key_bits(remap, mut seen, e.key_bits)
             e.key_bits = nk
             match view.key_to_row.get_cloned(nk) {
                 .Some(row) => {
@@ -3503,13 +3512,13 @@ priv fn rhk_remap_grid(mut view: GridView, remap: Map<u32, u32>) {
     GridView.search_and_sort(mut view)
 }
 
-priv fn rhk_rewrite_pattern_entries(mut entries: Vec<RsPatternEntry>, remap: Map<u32, u32>) -> bool {
+priv fn rhk_rewrite_pattern_entries(mut entries: Vec<RsPatternEntry>, remap: Map<u32, u32>, mut seen: Set<u32>) -> bool {
     let changed: bool = false
     let i: u64 = 0u64
     while i < entries.len() {
         let e: RsPatternEntry = entries[i]
         if !e.is_tag && e.key.kind == content.RES_KIND_ITEM && e.meta_id != 0u32 {
-            let nm: u32 = rhk_remap_meta_u32(remap, e.meta_id)
+            let nm: u32 = rhk_remap_meta_u32(remap, mut seen, e.meta_id)
             if nm != e.meta_id {
                 let next_e: RsPatternEntry = e
                 next_e.meta_id = nm
@@ -3546,7 +3555,7 @@ priv fn rhk_replace_patch_entry_payload(
     true
 }
 
-priv fn rhk_rewrite_component_metas(raw: [u8], remap: Map<u32, u32>, mut changed: bool) -> Option<Vec<u8>> {
+priv fn rhk_rewrite_component_metas(raw: [u8], remap: Map<u32, u32>, mut seen: Set<u32>, mut changed: bool) -> Option<Vec<u8>> {
     changed = false
     let .Some(patch) = component.decode_patch(raw) else {
         return .Some(rhk_clone_bytes(raw))
@@ -3556,7 +3565,7 @@ priv fn rhk_rewrite_component_metas(raw: [u8], remap: Map<u32, u32>, mut changed
         if !patch.entries[pgi].removed {
             if rs_decode_portable_grid_mcp1(raw) is .Some(pg) {
                 let pg_next: RsPortableGridComponent = pg
-                let nd: u32 = rhk_remap_meta_u32(remap, pg_next.disk_meta_id)
+                let nd: u32 = rhk_remap_meta_u32(remap, mut seen, pg_next.disk_meta_id)
                 if nd != pg_next.disk_meta_id {
                     pg_next.disk_meta_id = nd
                     let .Some(enc) = rs_encode_portable_grid_mcp1(pg_next) else {
@@ -3582,9 +3591,9 @@ priv fn rhk_rewrite_component_metas(raw: [u8], remap: Map<u32, u32>, mut changed
             }
             if spec_opt is .Some(spec) {
                 let s_next: RsPatternSpec = move spec
-                let c_in: bool = rhk_rewrite_pattern_entries(mut s_next.inputs, remap)
-                let c_out: bool = rhk_rewrite_pattern_entries(mut s_next.outputs, remap)
-                let c_byp: bool = rhk_rewrite_pattern_entries(mut s_next.byproducts, remap)
+                let c_in: bool = rhk_rewrite_pattern_entries(mut s_next.inputs, remap, mut seen)
+                let c_out: bool = rhk_rewrite_pattern_entries(mut s_next.outputs, remap, mut seen)
+                let c_byp: bool = rhk_rewrite_pattern_entries(mut s_next.byproducts, remap, mut seen)
                 if c_in || c_out || c_byp {
                     let .Some(enc) = rs_encode_pattern_mcp1(s_next) else {
                         return .None
@@ -3604,7 +3613,7 @@ priv fn rhk_rewrite_component_metas(raw: [u8], remap: Map<u32, u32>, mut changed
                 let dc: bool = false
                 let i: u64 = 0u64
                 while i < dism_next.patterns.len() {
-                    let np: u32 = rhk_remap_meta_u32(remap, dism_next.patterns[i].meta_id)
+                    let np: u32 = rhk_remap_meta_u32(remap, mut seen, dism_next.patterns[i].meta_id)
                     if np != dism_next.patterns[i].meta_id {
                         dism_next.patterns[i].meta_id = np
                         dc = true
@@ -3627,7 +3636,7 @@ priv fn rhk_rewrite_component_metas(raw: [u8], remap: Map<u32, u32>, mut changed
         if !patch.entries[cci].removed {
             if rs_decode_config_card_mcp1(raw) is .Some(card) {
                 let card_next: ConfigurationCard = card
-                if rhk_remap_config_card(mut card_next, remap) {
+                if rhk_remap_config_card(mut card_next, remap, mut seen) {
                     let .Some(enc) = rs_encode_config_card_mcp1(card_next) else {
                         return .None
                     }
@@ -3729,6 +3738,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
     }
     let new_tbl: component.ComponentInternTable = component.ComponentInternTable.new_blood_range()
     let remap: Map<u32, u32> = Map.new<u32, u32>()
+    let seen: Set<u32> = Set.new<u32>()
     let reserved: Map<u32, u8> = Map.new<u32, u8>()
     let next_blood: u32 = component.BLOOD_META_ID_MIN
     i = 0u64
@@ -3766,7 +3776,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         while i < keep.len() {
             if keep[i].tier == tier {
                 let rw_changed: bool = false
-                let .Some(rw) = rhk_rewrite_component_metas(keep[i].raw.view_of(), remap, mut rw_changed) else {
+                let .Some(rw) = rhk_rewrite_component_metas(keep[i].raw.view_of(), remap, mut seen, mut rw_changed) else {
                     return false
                 }
                 if !rw_changed {
@@ -3786,7 +3796,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         while i < keep.len() {
             if keep[i].tier == tier {
                 let rw_changed: bool = false
-                let .Some(rw) = rhk_rewrite_component_metas(keep[i].raw.view_of(), remap, mut rw_changed) else {
+                let .Some(rw) = rhk_rewrite_component_metas(keep[i].raw.view_of(), remap, mut seen, mut rw_changed) else {
                     return false
                 }
                 if rw_changed {
@@ -3806,7 +3816,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         while i < legacy.len() {
             if legacy[i].tier == tier {
                 let rw_changed: bool = false
-                let .Some(rw) = rhk_rewrite_component_metas(legacy[i].raw.view_of(), remap, mut rw_changed) else {
+                let .Some(rw) = rhk_rewrite_component_metas(legacy[i].raw.view_of(), remap, mut seen, mut rw_changed) else {
                     return false
                 }
                 let .Some(nid) = rhk_remap_intern_blood(mut new_tbl, mut reserved, mut next_blood, rw.view_of(), legacy[i].rc) else {
@@ -3819,32 +3829,38 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         tier += 1u8
     }
     st.components = move new_tbl
-    // Rewrite every meta_id / ResourceKey reference across st.
+    rhk_remap_state_refs(mut st, remap, mut seen)
+    true
+}
+
+/// Rewrites every stored `meta_id` / `ResourceKey` through `remap` and records each `meta_id` it
+/// meets in `seen`. With an empty `remap` it changes nothing and only collects.
+priv fn rhk_remap_state_refs(mut st: RsLiveState, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let di: u64 = 0u64
     while di < st.world.storage.disks.len() {
-        rhk_remap_disk(mut st.world.storage.disks[di], remap)
+        rhk_remap_disk(mut st.world.storage.disks[di], remap, mut seen)
         di += 1u64
     }
     let ei: u64 = 0u64
     while ei < st.world.storage.ext_sources.len() {
-        let _: bool = rhk_remap_ledger(mut st.world.storage.ext_sources[ei].ledger, remap)
-        rhk_remap_filter(mut st.world.storage.ext_sources[ei].filter, remap)
+        let _: bool = rhk_remap_ledger(mut st.world.storage.ext_sources[ei].ledger, remap, mut seen)
+        rhk_remap_filter(mut st.world.storage.ext_sources[ei].filter, remap, mut seen)
         ei += 1u64
     }
     ei = 0u64
     while ei < st.world.nodes.ext_last_snapshot.len() {
-        rhk_remap_bag(mut st.world.nodes.ext_last_snapshot[ei], remap)
+        rhk_remap_bag(mut st.world.nodes.ext_last_snapshot[ei], remap, mut seen)
         ei += 1u64
     }
     let hi: u64 = 0u64
     while hi < st.held_disks.len() {
-        rhk_remap_disk(mut st.held_disks[hi], remap)
+        rhk_remap_disk(mut st.held_disks[hi], remap, mut seen)
         hi += 1u64
     }
     if st.portable_grid_state.disk.is_some() {
         let d_opt: Option<storage.StorageDisk> = std.mem.replace(mut st.portable_grid_state.disk, Option<storage.StorageDisk>.None)
         if d_opt is .Some(d) {
-            rhk_remap_disk(mut d, remap)
+            rhk_remap_disk(mut d, remap, mut seen)
             st.portable_grid_state.disk = .Some(move d)
         }
     }
@@ -3852,24 +3868,26 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
     while ci < st.world.nodes.crafter_pattern_meta.len() {
         let s: u64 = 0u64
         while s < 9u64 {
-            st.world.nodes.crafter_pattern_meta[ci][s] = rhk_remap_meta_u32(remap, st.world.nodes.crafter_pattern_meta[ci][s])
+            st.world.nodes.crafter_pattern_meta[ci][s] = rhk_remap_meta_u32(remap, mut seen, st.world.nodes.crafter_pattern_meta[ci][s])
             s += 1u64
         }
         ci += 1u64
     }
-    st.world.nodes.patterns_dirty = true
+    if remap.len() > 0u64 {
+        st.world.nodes.patterns_dirty = true
+    }
     ci = 0u64
     while ci < st.crafter_pattern_metas.len() {
         let s: u64 = 0u64
         while s < 9u64 {
-            st.crafter_pattern_metas[ci][s] = rhk_remap_meta_u32(remap, st.crafter_pattern_metas[ci][s])
+            st.crafter_pattern_metas[ci][s] = rhk_remap_meta_u32(remap, mut seen, st.crafter_pattern_metas[ci][s])
             s += 1u64
         }
         ci += 1u64
     }
     let ii: u64 = 0u64
     while ii < st.world.nodes.drive_filter.len() {
-        rhk_remap_filter(mut st.world.nodes.drive_filter[ii], remap)
+        rhk_remap_filter(mut st.world.nodes.drive_filter[ii], remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
@@ -3877,7 +3895,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         let s: u64 = 0u64
         while s < 9u64 {
             if st.world.nodes.iface_export_cfg[ii][s] is .Some(sk) {
-                let nk: resource.ResourceKey = rhk_remap_key(remap, sk.key)
+                let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, sk.key)
                 if nk.bits != sk.key.bits {
                     st.world.nodes.iface_export_cfg[ii][s] = .Some(resource.stack_new(nk, sk.amount))
                 }
@@ -3888,12 +3906,12 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
     }
     ii = 0u64
     while ii < st.world.nodes.iface_buffer.len() {
-        rhk_remap_inventory(mut st.world.nodes.iface_buffer[ii], remap)
+        rhk_remap_inventory(mut st.world.nodes.iface_buffer[ii], remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.world.nodes.imp_filter.len() {
-        rhk_remap_filter(mut st.world.nodes.imp_filter[ii], remap)
+        rhk_remap_filter(mut st.world.nodes.imp_filter[ii], remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
@@ -3901,7 +3919,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         let s: u64 = 0u64
         while s < 4u64 {
             let reg: RegulatorSlot = st.world.nodes.imp_regulators[ii][s]
-            let nk: resource.ResourceKey = rhk_remap_key(remap, reg.key)
+            let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, reg.key)
             if nk.bits != reg.key.bits {
                 let next_reg: RegulatorSlot = reg
                 next_reg.key = nk
@@ -3913,7 +3931,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
     }
     ii = 0u64
     while ii < st.world.nodes.exp_filter.len() {
-        rhk_remap_filter(mut st.world.nodes.exp_filter[ii], remap)
+        rhk_remap_filter(mut st.world.nodes.exp_filter[ii], remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
@@ -3921,7 +3939,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         let s: u64 = 0u64
         while s < 4u64 {
             let reg: RegulatorSlot = st.world.nodes.exp_regulators[ii][s]
-            let nk: resource.ResourceKey = rhk_remap_key(remap, reg.key)
+            let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, reg.key)
             if nk.bits != reg.key.bits {
                 let next_reg: RegulatorSlot = reg
                 next_reg.key = nk
@@ -3931,17 +3949,17 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         }
         ii += 1u64
     }
-    let _: bool = rhk_remap_recipe_index(mut st.world.recipes, remap)
+    let _: bool = rhk_remap_recipe_index(mut st.world.recipes, remap, mut seen)
     if st.world.network_patterns.recipes.len() > 0u64 {
-        let _: bool = rhk_remap_recipe_index(mut st.world.network_patterns, remap)
+        let _: bool = rhk_remap_recipe_index(mut st.world.network_patterns, remap, mut seen)
     }
     ii = 0u64
     while ii < st.world.active_tasks.len() {
-        st.world.active_tasks[ii].target_key = rhk_remap_key_bits(remap, st.world.active_tasks[ii].target_key)
+        st.world.active_tasks[ii].target_key = rhk_remap_key_bits(remap, mut seen, st.world.active_tasks[ii].target_key)
         let si: u64 = 0u64
         while si < st.world.active_tasks[ii].steps.len() {
             let stp: craft.CraftStep = st.world.active_tasks[ii].steps[si]
-            let nk: u64 = rhk_remap_key_bits(remap, stp.output_key)
+            let nk: u64 = rhk_remap_key_bits(remap, mut seen, stp.output_key)
             if nk != stp.output_key {
                 let next_stp: craft.CraftStep = stp
                 next_stp.output_key = nk
@@ -3952,33 +3970,35 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         let ki: u64 = 0u64
         while ki < st.world.active_tasks[ii].step_inputs.len() {
             let pair: (u64, i64) = st.world.active_tasks[ii].step_inputs[ki]
-            let nk: u64 = rhk_remap_key_bits(remap, pair.0)
+            let nk: u64 = rhk_remap_key_bits(remap, mut seen, pair.0)
             if nk != pair.0 {
                 st.world.active_tasks[ii].step_inputs[ki] = (nk, pair.1)
             }
             ki += 1u64
         }
-        rhk_remap_bag(mut st.world.active_tasks[ii].buffer, remap)
-        rhk_remap_bag(mut st.world.active_tasks[ii].pending_outputs, remap)
+        rhk_remap_bag(mut st.world.active_tasks[ii].buffer, remap, mut seen)
+        rhk_remap_bag(mut st.world.active_tasks[ii].pending_outputs, remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.world.pending_reservations.len() {
-        st.world.pending_reservations[ii].target_key = rhk_remap_key_bits(remap, st.world.pending_reservations[ii].target_key)
-        st.world.pending_reservations[ii].last_output_key = rhk_remap_key_bits(remap, st.world.pending_reservations[ii].last_output_key)
-        rhk_remap_bag(mut st.world.pending_reservations[ii].reserved, remap)
-        rhk_sort_pairs_by_key(mut st.world.pending_reservations[ii].reserved)
+        st.world.pending_reservations[ii].target_key = rhk_remap_key_bits(remap, mut seen, st.world.pending_reservations[ii].target_key)
+        st.world.pending_reservations[ii].last_output_key = rhk_remap_key_bits(remap, mut seen, st.world.pending_reservations[ii].last_output_key)
+        rhk_remap_bag(mut st.world.pending_reservations[ii].reserved, remap, mut seen)
+        if remap.len() > 0u64 {
+            rhk_sort_pairs_by_key(mut st.world.pending_reservations[ii].reserved)
+        }
         ii += 1u64
     }
     ii = 0u64
     while ii < st.world.crafter_inflight.len() {
-        rhk_remap_bag(mut st.world.crafter_inflight[ii].pending, remap)
+        rhk_remap_bag(mut st.world.crafter_inflight[ii].pending, remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.world.ctor_plans.len() {
         let cp: ConstructorPlan = st.world.ctor_plans[ii].1
-        let nk: resource.ResourceKey = rhk_remap_key(remap, cp.key)
+        let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, cp.key)
         if nk.bits != cp.key.bits {
             let next_cp: ConstructorPlan = cp
             next_cp.key = nk
@@ -3988,53 +4008,53 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
     }
     ii = 0u64
     while ii < st.world.emitted_constructors.len() {
-        st.world.emitted_constructors[ii].key = rhk_remap_key(remap, st.world.emitted_constructors[ii].key)
+        st.world.emitted_constructors[ii].key = rhk_remap_key(remap, mut seen, st.world.emitted_constructors[ii].key)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.phase2.detectors.len() {
-        st.phase2.detectors[ii].key = rhk_remap_key(remap, st.phase2.detectors[ii].key)
+        st.phase2.detectors[ii].key = rhk_remap_key(remap, mut seen, st.phase2.detectors[ii].key)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.phase2.manipulators.len() {
-        rhk_remap_filter(mut st.phase2.manipulators[ii].filter, remap)
-        rhk_remap_opt_disk_vec(mut st.phase2.manipulators[ii].input_slots, remap)
-        rhk_remap_opt_disk_vec(mut st.phase2.manipulators[ii].output_slots, remap)
+        rhk_remap_filter(mut st.phase2.manipulators[ii].filter, remap, mut seen)
+        rhk_remap_opt_disk_vec(mut st.phase2.manipulators[ii].input_slots, remap, mut seen)
+        rhk_remap_opt_disk_vec(mut st.phase2.manipulators[ii].output_slots, remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.phase2.constructors.len() {
-        st.phase2.constructors[ii].key = rhk_remap_key(remap, st.phase2.constructors[ii].key)
+        st.phase2.constructors[ii].key = rhk_remap_key(remap, mut seen, st.phase2.constructors[ii].key)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.phase2.destructors.len() {
-        st.phase2.destructors[ii].key = rhk_remap_key(remap, st.phase2.destructors[ii].key)
+        st.phase2.destructors[ii].key = rhk_remap_key(remap, mut seen, st.phase2.destructors[ii].key)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.emitted_constructors.len() {
-        st.emitted_constructors[ii].key = rhk_remap_key(remap, st.emitted_constructors[ii].key)
+        st.emitted_constructors[ii].key = rhk_remap_key(remap, mut seen, st.emitted_constructors[ii].key)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.emitted_destructors.len() {
-        st.emitted_destructors[ii].key = rhk_remap_key(remap, st.emitted_destructors[ii].key)
+        st.emitted_destructors[ii].key = rhk_remap_key(remap, mut seen, st.emitted_destructors[ii].key)
         ii += 1u64
     }
-    let _: bool = rhk_remap_config_card(mut st.handheld.config_card, remap)
+    let _: bool = rhk_remap_config_card(mut st.handheld.config_card, remap, mut seen)
     ii = 0u64
     while ii < st.ext_invs.len() {
-        rhk_remap_inventory(mut st.ext_invs[ii], remap)
+        rhk_remap_inventory(mut st.ext_invs[ii], remap, mut seen)
         ii += 1u64
     }
-    rhk_remap_inventory(mut st.player_inv, remap)
+    rhk_remap_inventory(mut st.player_inv, remap, mut seen)
     let pi: u64 = 0u64
     while pi < RS_PLAYER_INV_SLOTS.to_u64() {
         let sl: storage.SlotStack = st.player_inv_slots[pi]
         if !storage.SlotStack.is_empty(sl) && sl.meta_id != 0u32 {
-            let nm: u32 = rhk_remap_meta_u32(remap, sl.meta_id)
+            let nm: u32 = rhk_remap_meta_u32(remap, mut seen, sl.meta_id)
             if nm != sl.meta_id {
                 let rk: resource.ResourceKey = resource.key_from_bits(sl.item_hash)
                 let next_hash: u64 = if sl.item_hash != 0u64
@@ -4055,28 +4075,36 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
     while ii < st.destructor_inputs.len() {
         let ds: resource.ResourceStack = st.destructor_inputs[ii]
         if !resource.stack_is_empty(ds) {
-            st.destructor_inputs[ii] = resource.stack_new(rhk_remap_key(remap, ds.key), ds.amount)
+            st.destructor_inputs[ii] = resource.stack_new(rhk_remap_key(remap, mut seen, ds.key), ds.amount)
         }
         ii += 1u64
     }
     ii = 0u64
     while ii < st.rlh_pending_drops.len() {
-        st.rlh_pending_drops[ii].key_bits = rhk_remap_key_bits(remap, st.rlh_pending_drops[ii].key_bits)
+        st.rlh_pending_drops[ii].key_bits = rhk_remap_key_bits(remap, mut seen, st.rlh_pending_drops[ii].key_bits)
         ii += 1u64
     }
     if st.pending_autocraft_key is .Some(pk) {
-        st.pending_autocraft_key = .Some(rhk_remap_key(remap, pk))
+        st.pending_autocraft_key = .Some(rhk_remap_key(remap, mut seen, pk))
     }
     ii = 0u64
     while ii < st.pending_deltas.len() {
-        st.pending_deltas[ii].key_bits = rhk_remap_key_bits(remap, st.pending_deltas[ii].key_bits)
+        st.pending_deltas[ii].key_bits = rhk_remap_key_bits(remap, mut seen, st.pending_deltas[ii].key_bits)
         ii += 1u64
     }
-    rhk_remap_bag(mut st.world.dispatched_items, remap)
-    rhk_remap_bag(mut st.world.overflow_items, remap)
-    rhk_remap_bag(mut st.world.ext_withdrawal_shortfalls, remap)
-    rhk_remap_bag(mut st.rlh_ext_debited, remap)
-    rhk_remap_grid(mut st.grid, remap)
+    rhk_remap_bag(mut st.world.dispatched_items, remap, mut seen)
+    rhk_remap_bag(mut st.world.overflow_items, remap, mut seen)
+    rhk_remap_bag(mut st.world.ext_withdrawal_shortfalls, remap, mut seen)
+    rhk_remap_bag(mut st.rlh_ext_debited, remap, mut seen)
+    if remap.len() == 0u64 {
+        ii = 0u64
+        while ii < st.phase2.monitors.len() {
+            let _: resource.ResourceKey = rhk_remap_key(remap, mut seen, st.phase2.monitors[ii].key)
+            ii += 1u64
+        }
+        return
+    }
+    rhk_remap_grid(mut st.grid, remap, mut seen)
     let saved_res: Vec<(resource.ResourceKey, i64)> = Vec.new<(resource.ResourceKey, i64)>()
     let vcap: u64 = st.world.storage.view.keys.len()
     ii = 0u64
@@ -4085,7 +4113,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         if kb != 0u64 && kb != 0xFFFF_FFFF_FFFF_FFFFu64 {
             let rv: i64 = st.world.storage.view.reserved[ii]
             if rv > 0i64 {
-                let nk: resource.ResourceKey = rhk_remap_key(remap, resource.key_from_bits(kb))
+                let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, resource.key_from_bits(kb))
                 if nk.bits != kb {
                     saved_res.push((nk, rv))
                 }
@@ -4111,7 +4139,7 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
     ii = 0u64
     while ii < st.phase2.monitors.len() {
         let mk: resource.ResourceKey = st.phase2.monitors[ii].key
-        let nmk: resource.ResourceKey = rhk_remap_key(remap, mk)
+        let nmk: resource.ResourceKey = rhk_remap_key(remap, mut seen, mk)
         if nmk.bits != mk.bits {
             st.phase2.monitors[ii].key = nmk
             let _: bool = StorageMonitor.refresh(mut st.phase2.monitors[ii], st.world.storage)
@@ -4120,7 +4148,126 @@ priv fn rhk_remap_legacy_component_ids(mut st: RsLiveState) -> bool {
         ii += 1u64
     }
     rlh_sync_grid_from_storage(mut st)
-    true
+}
+
+priv fn rhk_export_host_mcp1(meta_id: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.WorldRead.component_export(meta_id, mut probe)
+    if total <= 0i64 || total.to_u64() > marrow.CMD_COMPONENT_INTERN_MAX_BYTES {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    if marrow.WorldRead.component_export(meta_id, mut buf.view_of_mut()) != total {
+        return .None
+    }
+    .Some(move buf)
+}
+
+/// Copies the host's component bytes of every stored item with a session `meta_id` (enchanted,
+/// named or damaged items, and items of other mods) into `st.components` for the length of one
+/// save. Returns the added IDs.
+priv fn rhk_attach_session_components(mut st: RsLiveState) -> Vec<u32> needs { marrow.WorldRead } {
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let seen: Set<u32> = Set.new<u32>()
+    rhk_remap_state_refs(mut st, none, mut seen)
+    // Components of our own can name further items (patterns, configuration cards).
+    let own: Vec<u32> = component.ComponentInternTable.iter_ids_sorted(st.components)
+    let oi: u64 = 0u64
+    while oi < own.len() {
+        if component.ComponentInternTable.lookup_owned(st.components, own[oi]) is .Some((_, raw)) {
+            let ignored: bool = false
+            let _: Option<Vec<u8>> = rhk_rewrite_component_metas(raw.view_of(), none, mut seen, mut ignored)
+        }
+        oi += 1u64
+    }
+    let added: Vec<u32> = Vec.new<u32>()
+    let same: Map<u32, u32> = Map.new<u32, u32>()
+    let ids: [u32] = seen.items_view()
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let mid: u32 = ids[i]
+        i += 1u64
+        if mid >= component.BLOOD_META_ID_MIN || component.ComponentInternTable.contains(st.components, mid) {
+            continue
+        }
+        let .Some(raw) = rhk_export_host_mcp1(mid) else { continue }
+        if component.ComponentInternTable.insert_with_id(mut st.components, mid, raw.view_of()) {
+            added.push(mid)
+        } else if component.ComponentInternTable.lookup_id_by_bytes(st.components, raw.view_of()) is .Some(own_id) {
+            same.insert(mid, own_id)
+        }
+    }
+    if same.len() > 0u64 {
+        // The host lists one patch under two IDs; the save keeps the one the table already has.
+        let again: Set<u32> = Set.new<u32>()
+        rhk_remap_state_refs(mut st, same, mut again)
+    }
+    added
+}
+
+priv fn rhk_detach_session_components(mut components: component.ComponentInternTable, ids: [u32]) {
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let _: bool = component.ComponentInternTable.release(mut components, ids[i])
+        i += 1u64
+    }
+}
+
+/// Gives loaded items whose components are not our own a `meta_id` that is valid in this session.
+/// The saved one was handed out by the host for the closed session and names some other item now.
+/// The host keeps one ID per component patch, so its own answer comes first: two mods holding the
+/// same enchanted tool must not each bring an ID. Without an answer the item gets one of ours.
+priv fn rhk_renew_foreign_component_ids(mut st: RsLiveState) needs { marrow.WorldWrite } {
+    let ids: Vec<u32> = component.ComponentInternTable.iter_ids_sorted(st.components)
+    // Our own components can name such an item too (patterns, configuration cards); those entries
+    // stay in the table beside the renewed one.
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let nested: Set<u32> = Set.new<u32>()
+    let reserved: Map<u32, u8> = Map.new<u32, u8>()
+    let next_blood: u32 = component.BLOOD_META_ID_MIN
+    let i: u64 = 0u64
+    while i < ids.len() {
+        if ids[i] >= component.BLOOD_META_ID_MIN {
+            reserved.insert(ids[i], 1u8)
+        }
+        if component.ComponentInternTable.lookup_owned(st.components, ids[i]) is .Some((_, raw)) {
+            let ignored: bool = false
+            let _: Option<Vec<u8>> = rhk_rewrite_component_metas(raw.view_of(), none, mut nested, mut ignored)
+        }
+        i += 1u64
+    }
+    let moved: Map<u32, u32> = Map.new<u32, u32>()
+    i = 0u64
+    while i < ids.len() {
+        let mid: u32 = ids[i]
+        i += 1u64
+        let .Some((_, raw)) = component.ComponentInternTable.lookup_owned(st.components, mid) else { continue }
+        if rhk_is_rs_owned_mcp1(raw.view_of()) {
+            continue
+        }
+        let host_id: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, raw.view_of())
+        let has_host: bool = host_id != component.META_ID_EMPTY && host_id != 0xFFFF_FFFFu32
+        if (has_host && host_id == mid) || (!has_host && mid >= component.BLOOD_META_ID_MIN) {
+            continue
+        }
+        if !nested.contains(mid) {
+            let rc: u32 = component.ComponentInternTable.refcount(st.components, mid)
+            let k: u32 = 0u32
+            while k < rc && component.ComponentInternTable.contains(st.components, mid) {
+                let _: bool = component.ComponentInternTable.release(mut st.components, mid)
+                k += 1u32
+            }
+        }
+        if has_host {
+            moved.insert(mid, host_id)
+        } else if rhk_remap_intern_blood(mut st.components, mut reserved, mut next_blood, raw.view_of(), 1u32) is .Some(own_id) {
+            moved.insert(mid, own_id)
+        }
+    }
+    if moved.len() > 0u64 {
+        let seen: Set<u32> = Set.new<u32>()
+        rhk_remap_state_refs(mut st, moved, mut seen)
+    }
 }
 
 priv fn rhk_mirror_component_to_host(
@@ -12076,6 +12223,7 @@ pub fn on_world_load() -> bool needs {
         return false
     }
     marrow.Save.cfg_set(RS_CFG_ACTIVE_SCREEN, "0")
+    rhk_renew_foreign_component_ids(mut next_state)
     let (sf_len, sf_hash): (u64, u64) = rhk_sf_digest(next_state.world.ext_withdrawal_shortfalls.view_of())
     let _gen: u64 = rhk_replace_live_box(move next_state, true, needs_rssf_clear, RhkWorldStatus.Loaded, true)
     match rhk_try_claim_box() {
@@ -12213,6 +12361,8 @@ priv fn rhk_on_world_save_body(
         }
     }
     let wrote_world: bool = false
+    let session_ids: Vec<u32> = rhk_attach_session_components(mut box_val.state)
+    defer rhk_detach_session_components(mut box_val.state.components, session_ids.view_of())
     let ok: bool = rhk_save_world_blob_tracked(
         mut box_val.state,
         mut box_val.has_absorbed_rssf,
