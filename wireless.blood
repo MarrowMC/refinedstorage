@@ -1875,6 +1875,8 @@ pub struct RsDismantledBlockData {
     pub stored_energy: i64
     /// Preserved `SecurityManager` fallback card permission mask (`0` when none).
     pub fallback_mask: u8
+    /// `true` when the dismantled `SecurityManager` held a physical `FallbackSecurityCard`.
+    pub has_fallback_card: bool
     /// Installed upgrade set preserved from the dismantled node.
     pub upgrades: UpgradeSet
     /// Preserved persistent disk UUIDs and tiers (from `DiskDrive`, `DiskInterface`, `StorageBlock`).
@@ -1891,6 +1893,7 @@ pub fn RsDismantledBlockData.new(kind: RsNodeKind) -> RsDismantledBlockData {
         kind: kind
         stored_energy: 0i64
         fallback_mask: 0u8
+        has_fallback_card: false
         upgrades: UpgradeSet.empty()
         disks: Vec.new<RsDiskRefComponent>()
         patterns: Vec.new<RsPatternRefEntry>()
@@ -1909,7 +1912,7 @@ pub fn rs_encode_dismantled_block_mcp1(data: RsDismantledBlockData) -> Option<Ve
     wire.put_u32_le(mut out.view_of_mut(), 0u64, WL_MAGIC_DISM)
     wire.put_u16_le(mut out.view_of_mut(), 4u64, WL_PAYLOAD_VER)
     out[6u64] = node_kind_to_u8(data.kind)
-    out[7u64] = data.fallback_mask & PERM_ALL
+    out[7u64] = (data.fallback_mask & PERM_ALL) | (if data.has_fallback_card { 0x40u8 } else { 0u8 })
     let energy: i64 = if data.stored_energy < 0i64 { 0i64 } else { data.stored_energy }
     wire.put_i64_le(mut out.view_of_mut(), 8u64, energy)
     out[16u64] = dn.to_u8()
@@ -1970,6 +1973,7 @@ pub fn rs_decode_dismantled_block_mcp1(raw: [u8]) -> Option<RsDismantledBlockDat
     if p.len() < WL_DISM_HDR_BYTES
         || wire.get_u32_le(p, 0u64) != WL_MAGIC_DISM
         || wire.get_u16_le(p, 4u64) != WL_PAYLOAD_VER
+        || (p[7u64] & (~(PERM_ALL | 0x40u8))) != 0u8
         || p[19u64] != 0u8
     {
         return .None
@@ -2049,6 +2053,7 @@ pub fn rs_decode_dismantled_block_mcp1(raw: [u8]) -> Option<RsDismantledBlockDat
         kind: kind
         stored_energy: energy
         fallback_mask: p[7u64] & PERM_ALL
+        has_fallback_card: (p[7u64] & 0x40u8) != 0u8
         upgrades: up
         disks: move disks
         patterns: move pats
@@ -2199,6 +2204,19 @@ pub fn rs_handle_handheld_action_with_meta(
         return pass
     }
     if item_id == RS_FALLBACK_SECURITY_CARD {
+        if stack_meta_id == storage.META_ID_INVALID {
+            let _: bool = rs_write_item_action_result(mut frame, RS_ACTION_RES_FAIL)
+            return RsHandheldMetaActionResult {
+                base: RsHookItemActionResult {
+                    handled: true
+                    action_res: RS_ACTION_RES_FAIL
+                    item_id: RS_FALLBACK_SECURITY_CARD
+                    opened_screen_id: 0u32
+                }
+                new_meta_id: stack_meta_id
+                meta_changed: false
+            }
+        }
         let fb: FallbackSecurityCard = rs_lookup_fallback_security_card(components, stack_meta_id)
             ?? FallbackSecurityCard.new(PERM_NONE)
         if ctx.sneaking && ctx.has_target_block {
@@ -2220,6 +2238,21 @@ pub fn rs_handle_handheld_action_with_meta(
                 if nu < pool.kinds.len() && pool.alive[nu] && pool.kinds[nu] == RsNodeKind.SecurityManager {
                     let pi: u64 = pool.payload_idx[nu].to_u64()
                     if pi < p2.security_managers.len() {
+                        // Fail closed when a fallback card is already installed so sneak-use cannot
+                        // overwrite or void the installed card.
+                        if p2.security_managers[pi].has_fallback_card {
+                            let _: bool = rs_write_item_action_result(mut frame, RS_ACTION_RES_FAIL)
+                            return RsHandheldMetaActionResult {
+                                base: RsHookItemActionResult {
+                                    handled: true
+                                    action_res: RS_ACTION_RES_FAIL
+                                    item_id: RS_FALLBACK_SECURITY_CARD
+                                    opened_screen_id: 0u32
+                                }
+                                new_meta_id: stack_meta_id
+                                meta_changed: false
+                            }
+                        }
                         SecurityManager.apply_fallback_card(mut p2.security_managers[pi], .Some(fb))
                         let _: bool = rs_write_item_action_result(mut frame, RS_ACTION_RES_SUCCESS)
                         return RsHandheldMetaActionResult {

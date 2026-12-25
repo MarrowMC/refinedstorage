@@ -359,7 +359,7 @@ test "rs_gui_sdk_all_screens_render_nonzero_sharp_light_and_dark" {
                 assert rgst_has_node(sim, "iface_imp_0")
                 assert rgst_has_node(sim, "iface_imp_8")
                 assert rgst_has_node(sim, "iface_upg_0")
-                assert rgst_has_node(sim, "iface_upg_3")
+                assert !rgst_has_node(sim, "iface_upg_1")
             } else {
                 assert rgst_has_node(sim, "io_filter_0")
                 assert rgst_has_node(sim, "io_filter_8")

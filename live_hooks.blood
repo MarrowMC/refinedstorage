@@ -312,6 +312,7 @@ pub struct RsDeviceBinding {
     pub node_id: Option<u32>
     /// `true` when opened as a handheld wireless or portable screen.
     pub wireless: bool
+    priv close_drained: bool
 }
 
 /// Result returned by `render_active_rs_screen_sdk` for a single `marrow.Ui` frame.
@@ -1739,14 +1740,43 @@ priv fn rlh_record_item_max_stack(
     }
 }
 
-priv fn rlh_item_max_stack(st: RsLiveState, key: resource.ResourceKey, item_hash: u64) -> i32 {
+priv fn rlh_slot_cache_matches_key(st: RsLiveState, slot_idx: u64, key: resource.ResourceKey) -> bool {
+    if !st.player_inv_slots_valid || slot_idx >= RS_PLAYER_INV_SLOTS.to_u64() || resource.key_is_empty(key) {
+        return false
+    }
+    let raw: storage.SlotStack = st.player_inv_slots[slot_idx]
+    if raw.item_hash == 0u64 {
+        return false
+    }
+    let is_raw_key: bool = resource.key_kind_raw(key) != 0u8
+        || RsGridMetaTable.resolve_key_by_hash(st.grid.meta, key.bits).is_some()
+    if is_raw_key {
+        return raw.item_hash == key.bits
+    }
+    let meta: u32 = resource.key_meta_hash(key)
+    if raw.meta_id != meta {
+        return false
+    }
+    if raw.item_hash == key.bits {
+        return true
+    }
+    content.canonical_to_resource_key_bits(
+        content.CanonicalKey.new(content.RES_KIND_ITEM, raw.item_hash),
+        0u32,
+    ) == .Some(resource.key_base(key).bits)
+}
+
+priv fn rlh_known_item_max_stack_opt(st: RsLiveState, key: resource.ResourceKey, item_hash: u64) -> Option<i32> {
     if resource.key_is_valid(key) && rs_disk_item_id_from_key(key).is_some() {
-        return 1i32
+        return .Some(1i32)
+    }
+    if item_hash != 0u64 && rs_disk_id_from_hash(item_hash).is_some() {
+        return .Some(1i32)
     }
     if key.bits != 0u64 {
         if st.rlh_known_max_stack.get_cloned(key.bits) is .Some(ms) {
             if ms > 0i32 && ms <= 64i32 {
-                return ms
+                return .Some(ms)
             }
         }
     }
@@ -1754,34 +1784,61 @@ priv fn rlh_item_max_stack(st: RsLiveState, key: resource.ResourceKey, item_hash
     if base_bits != 0u64 && base_bits != key.bits {
         if st.rlh_known_max_stack.get_cloned(base_bits) is .Some(ms) {
             if ms > 0i32 && ms <= 64i32 {
-                return ms
+                return .Some(ms)
             }
         }
     }
     if item_hash != 0u64 {
         if st.rlh_known_max_stack.get_cloned(item_hash) is .Some(ms) {
             if ms > 0i32 && ms <= 64i32 {
-                return ms
+                return .Some(ms)
             }
         }
     }
+    .None
+}
+
+priv fn rlh_known_item_max_stack(st: RsLiveState, key: resource.ResourceKey, item_hash: u64) -> i32 {
+    rlh_known_item_max_stack_opt(st, key, item_hash) ?? 64i32
+}
+
+priv fn rlh_item_max_stack(st: RsLiveState, key: resource.ResourceKey, item_hash: u64) -> i32 {
+    if rlh_known_item_max_stack_opt(st, key, item_hash) is .Some(ms) {
+        return ms
+    }
+    let base_bits: u64 = if resource.key_is_valid(key) { resource.key_base(key).bits } else { 0u64 }
     if st.player_inv_slots_valid {
         let i: u64 = 0u64
         let n: u64 = RS_PLAYER_INV_SLOTS.to_u64()
+        let inv_n: u64 = resource.Inventory.slot_count(st.player_inv)
         while i < n {
             let sl: storage.SlotStack = st.player_inv_slots[i]
-            if sl.item_hash != 0u64 && sl.max_stack > 0i32 && sl.max_stack < 64i32 {
-                let matches_hash: bool = (item_hash != 0u64 && sl.item_hash == item_hash)
-                    || (key.bits != 0u64 && sl.item_hash == key.bits)
-                let matches_base: bool = !matches_hash
-                    && base_bits != 0u64
-                    && !rlh_player_inv_slot_is_opaque(st, i)
-                    && content.canonical_to_resource_key_bits(
-                        content.CanonicalKey.new(content.RES_KIND_ITEM, sl.item_hash),
-                        0u32,
-                    ) == .Some(base_bits)
-                if matches_hash || matches_base {
-                    return sl.max_stack
+            if sl.item_hash != 0u64
+                && sl.count > 0i32
+                && sl.max_stack > 0i32
+                && sl.max_stack < 64i32
+                && sl.count <= sl.max_stack
+            {
+                let slot_fresh: bool = if i < inv_n {
+                    let cur_i: resource.ResourceStack = resource.Inventory.get(st.player_inv, i)
+                    resource.stack_is_empty(cur_i)
+                        || (rlh_slot_cache_matches_key(st, i, cur_i.key) && cur_i.amount <= sl.max_stack.to_i64())
+                } else {
+                    true
+                }
+                if slot_fresh {
+                    let matches_hash: bool = (item_hash != 0u64 && sl.item_hash == item_hash)
+                        || (key.bits != 0u64 && sl.item_hash == key.bits)
+                    let matches_base: bool = !matches_hash
+                        && base_bits != 0u64
+                        && !rlh_player_inv_slot_is_opaque(st, i)
+                        && content.canonical_to_resource_key_bits(
+                            content.CanonicalKey.new(content.RES_KIND_ITEM, sl.item_hash),
+                            0u32,
+                        ) == .Some(base_bits)
+                    if matches_hash || matches_base {
+                        return sl.max_stack
+                    }
                 }
             }
             i += 1u64
@@ -1810,8 +1867,7 @@ priv fn rlh_player_inv_insert(
         if !rlh_player_inv_slot_is_opaque(st, i) {
             let cur: resource.ResourceStack = resource.Inventory.get(st.player_inv, i)
             if !resource.stack_is_empty(cur) && cur.key.bits == key.bits {
-                let slot_max: i64 = if st.player_inv_slots_valid
-                    && i < RS_PLAYER_INV_SLOTS.to_u64()
+                let slot_max: i64 = if rlh_slot_cache_matches_key(st, i, key)
                     && st.player_inv_slots[i].max_stack > 0i32
                     && st.player_inv_slots[i].max_stack.to_i64() < max_per_slot
                 {
@@ -1822,7 +1878,12 @@ priv fn rlh_player_inv_insert(
                 if cur.amount < slot_max {
                     let room: i64 = slot_max - cur.amount
                     let want: i64 = if remaining < room { remaining } else { room }
-                    remaining -= resource.Inventory.insert_at(mut st.player_inv, i, key, want, simulate)
+                    let ins: i64 = resource.Inventory.insert_at(mut st.player_inv, i, key, want, simulate)
+                    remaining -= ins
+                    if !simulate && ins > 0i64 && st.player_inv_slots_valid && i < RS_PLAYER_INV_SLOTS.to_u64() {
+                        let after_i: resource.ResourceStack = resource.Inventory.get(st.player_inv, i)
+                        st.player_inv_slots[i] = rlh_player_inv_slot_to_stack(st, i, after_i)
+                    }
                 }
             }
         }
@@ -1834,7 +1895,12 @@ priv fn rlh_player_inv_insert(
             let cur: resource.ResourceStack = resource.Inventory.get(st.player_inv, i)
             if resource.stack_is_empty(cur) {
                 let want: i64 = if remaining < max_per_slot { remaining } else { max_per_slot }
-                remaining -= resource.Inventory.insert_at(mut st.player_inv, i, key, want, simulate)
+                let ins: i64 = resource.Inventory.insert_at(mut st.player_inv, i, key, want, simulate)
+                remaining -= ins
+                if !simulate && ins > 0i64 && st.player_inv_slots_valid && i < RS_PLAYER_INV_SLOTS.to_u64() {
+                    let after_i: resource.ResourceStack = resource.Inventory.get(st.player_inv, i)
+                    st.player_inv_slots[i] = rlh_player_inv_slot_to_stack(st, i, after_i)
+                }
             }
         }
         i += 1u64
@@ -2312,10 +2378,11 @@ priv fn rlh_commit_device_to_world(mut st: RsLiveState, mut db: RsDeviceBinding)
                 let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, st.constructor_state.redstone_mode)
             }
             if rlh_find_constructor_idx(st, nopt) is .Some(ci) {
-                let up: UpgradeSet = rs_constructor_apply(mut st.constructor_state, db.session, mut st.phase2.constructors[ci])
-                if nopt is .Some(nid) {
-                    let _: bool = RsNodePool.set_upgrades(mut st.world.nodes, nid, up)
-                }
+                let _: UpgradeSet = rs_constructor_apply(mut st.constructor_state, db.session, mut st.phase2.constructors[ci])
+            }
+            if nopt is .Some(nid) {
+                let (up_lossless, _): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 1u16, RS_DEV_UPGRADE_SLOTS)
+                let _: bool = RsNodePool.set_upgrades(mut st.world.nodes, nid, up_lossless)
             }
         },
         .Destructor => {
@@ -2324,10 +2391,11 @@ priv fn rlh_commit_device_to_world(mut st: RsLiveState, mut db: RsDeviceBinding)
                 let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, st.destructor_state.redstone_mode)
             }
             if rlh_find_destructor_idx(st, nopt) is .Some(di) {
-                let up: UpgradeSet = rs_destructor_apply(mut st.destructor_state, db.session, mut st.phase2.destructors[di])
-                if nopt is .Some(nid) {
-                    let _: bool = RsNodePool.set_upgrades(mut st.world.nodes, nid, up)
-                }
+                let _: UpgradeSet = rs_destructor_apply(mut st.destructor_state, db.session, mut st.phase2.destructors[di])
+            }
+            if nopt is .Some(nid) {
+                let (up_lossless, _): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 9u16, RS_DEV_UPGRADE_SLOTS)
+                let _: bool = RsNodePool.set_upgrades(mut st.world.nodes, nid, up_lossless)
             }
         },
         .ExternalStorage => {
@@ -2346,6 +2414,8 @@ priv fn rlh_commit_device_to_world(mut st: RsLiveState, mut db: RsDeviceBinding)
         .Crafter => {
             if rlh_resolve_device_node(st, RsNodeKind.Crafter) is .Some(nid) {
                 let _: bool = rs_crafter_apply_to_node(mut st.crafter_state, db.session, mut st.world.nodes, nid)
+                let (up_lossless, _): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 9u16, RS_DEV_UPGRADE_SLOTS)
+                let _: bool = RsNodePool.set_upgrades(mut st.world.nodes, nid, up_lossless)
             }
         },
         .AutocrafterManager => {
@@ -2357,6 +2427,8 @@ priv fn rlh_commit_device_to_world(mut st: RsLiveState, mut db: RsDeviceBinding)
             if nopt is .Some(nid) {
                 rs_pow = st.world.nodes.redstone_powered[nid.to_u64()]
                 let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, st.wireless_tx_state.redstone_mode)
+                let (up_lossless, _): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 0u16, RS_DEV_UPGRADE_SLOTS)
+                let _: bool = RsNodePool.set_upgrades(mut st.world.nodes, nid, up_lossless)
             }
             if st.selected_wireless_tx_idx < st.phase2.transmitters.len() {
                 let pf: RsPowerFlags = RsPowerFlags { powered: st.world.network_active && st.phase2_powered, redstone_powered: rs_pow }
@@ -2461,6 +2533,7 @@ priv fn rlh_build_device_binding(
         handles: handles
         node_id: if wireless { Option<u32>.None } else { st.selected_device_node }
         wireless: wireless
+        close_drained: false
     }
     rlh_refresh_device_from_world(mut st, mut db, true)
     net.SyncState.clear_dirty(mut db.state)
@@ -2634,8 +2707,357 @@ priv fn rlh_restore_grid_slots(mut st: RsLiveState, mut b: RsScreenBinding) {
     }
 }
 
+/// Splits `sess.slots[start..start + count]` into the subset losslessly representable by
+/// `UpgradeSet` (single `meta_id == 0` items without duplicate singletons) and a bitmask of
+/// offsets (`0..count`) holding excess or metadata-bearing stacks that must be refunded.
+priv fn rlh_split_upgrade_slots(
+    sess: storage.ContainerSession,
+    start: u16,
+    count: u16,
+) -> (UpgradeSet, u8) {
+    let u: UpgradeSet = UpgradeSet.empty()
+    let excess_mask: u8 = 0u8
+    let h_spd: u64 = rs_device_item_hash(RS_UPGRADE_SPEED)
+    let h_stk: u64 = rs_device_item_hash(RS_UPGRADE_STACK)
+    let h_reg: u64 = rs_device_item_hash(RS_UPGRADE_REGULATOR)
+    let h_auto: u64 = rs_device_item_hash(RS_UPGRADE_AUTOCRAFTING)
+    let h_rng: u64 = rs_device_item_hash(RS_UPGRADE_RANGE)
+    let h_crng: u64 = rs_device_item_hash(RS_UPGRADE_CREATIVE_RANGE)
+    let h_f1: u64 = rs_device_item_hash(RS_UPGRADE_FORTUNE_1)
+    let h_f2: u64 = rs_device_item_hash(RS_UPGRADE_FORTUNE_2)
+    let h_f3: u64 = rs_device_item_hash(RS_UPGRADE_FORTUNE_3)
+    let h_silk: u64 = rs_device_item_hash(RS_UPGRADE_SILK_TOUCH)
+    let lim: u16 = if count > 8u16 { 8u16 } else { count }
+    let i: u16 = 0u16
+    while i < lim {
+        let stk: storage.SlotStack = storage.ContainerSession.get_slot(sess, start + i)
+        if !storage.SlotStack.is_empty(stk) && stk.count > 0i32 {
+            let absorbed: bool = false
+            if stk.meta_id == 0u32 && stk.count == 1i32 {
+                let h: u64 = stk.item_hash
+                if h == h_spd && u.speed < RS_MAX_SPEED_UPGRADES {
+                    u.speed += 1u8
+                    absorbed = true
+                } else if h == h_stk && !u.stack {
+                    u.stack = true
+                    absorbed = true
+                } else if h == h_reg && !u.regulator {
+                    u.regulator = true
+                    absorbed = true
+                } else if h == h_auto && !u.autocraft {
+                    u.autocraft = true
+                    absorbed = true
+                } else if h == h_rng && u.range < RS_MAX_RANGE_UPGRADES {
+                    u.range += 1u8
+                    absorbed = true
+                } else if h == h_crng && !u.creative_range {
+                    u.creative_range = true
+                    absorbed = true
+                } else if h == h_f1 && u.fortune == 0u8 {
+                    u.fortune = 1u8
+                    absorbed = true
+                } else if h == h_f2 && u.fortune == 0u8 {
+                    u.fortune = 2u8
+                    absorbed = true
+                } else if h == h_f3 && u.fortune == 0u8 {
+                    u.fortune = 3u8
+                    absorbed = true
+                } else if h == h_silk && !u.silk {
+                    u.silk = true
+                    absorbed = true
+                }
+            }
+            if !absorbed {
+                excess_mask = excess_mask | (1u8 << i.to_u8())
+            }
+        }
+        i += 1u16
+    }
+    (UpgradeSet.normalized(u), excess_mask)
+}
+
+priv fn rlh_resolve_binding_node(
+    st: RsLiveState,
+    kind: RsNodeKind,
+    bound_node_id: Option<u32>,
+    dim: i32,
+    bx: i32,
+    by: i32,
+    bz: i32,
+) -> Option<u32> {
+    if RsNodePool.find_at(st.world.nodes, dim, bx, by, bz) is .Some(nid) {
+        if rlh_is_alive_kind(st.world.nodes, nid, kind) {
+            return .Some(nid)
+        }
+    }
+    // Fall back to the binding's own node_id, never st.selected_device_node (which may already
+    // point to a newly clicked block during screen switching).
+    if bound_node_id is .Some(nid) {
+        if rlh_is_alive_kind(st.world.nodes, nid, kind) {
+            return .Some(nid)
+        }
+    }
+    .None
+}
+
+priv fn rlh_session_range_has_items(sess: storage.ContainerSession, start: u16, count: u16) -> bool {
+    let i: u16 = 0u16
+    while i < count {
+        let sid: u64 = (start + i).to_u64()
+        if sid < sess.slots.len() && sid < sess.defs.len() {
+            let sk: storage.SlotKind = sess.defs[sid].kind
+            if sk != storage.SlotKind.PlayerMain
+                && sk != storage.SlotKind.PlayerHotbar
+                && sk != storage.SlotKind.GhostFilter
+            {
+                let cur: storage.SlotStack = sess.slots[sid]
+                if !storage.SlotStack.is_empty(cur) && cur.count > 0i32 {
+                    return true
+                }
+            }
+        }
+        i += 1u16
+    }
+    false
+}
+
+priv fn rlh_drain_session_range(
+    mut sess: storage.ContainerSession,
+    start: u16,
+    count: u16,
+    mut out: Vec<storage.SlotStack>,
+) {
+    let i: u16 = 0u16
+    while i < count {
+        let sid_u16: u16 = start + i
+        let sid: u64 = sid_u16.to_u64()
+        if sid < sess.slots.len() && sid < sess.defs.len() {
+            let sk: storage.SlotKind = sess.defs[sid].kind
+            if sk != storage.SlotKind.PlayerMain
+                && sk != storage.SlotKind.PlayerHotbar
+                && sk != storage.SlotKind.GhostFilter
+            {
+                let cur: storage.SlotStack = sess.slots[sid]
+                if !storage.SlotStack.is_empty(cur) && cur.count > 0i32 {
+                    out.push(cur)
+                    let _: bool = storage.ContainerSession.set_slot(mut sess, sid_u16, storage.SlotStack.empty())
+                }
+            }
+        }
+        i += 1u16
+    }
+}
+
+priv fn rlh_drain_device_upgrade_range(
+    mut st: RsLiveState,
+    mut sess: storage.ContainerSession,
+    kind: RsNodeKind,
+    bound_node_id: Option<u32>,
+    start: u16,
+    count: u16,
+    closing: bool,
+    mut out: Vec<storage.SlotStack>,
+) {
+    let nopt: Option<u32> = rlh_resolve_binding_node(st, kind, bound_node_id, sess.dim, sess.bx, sess.by, sess.bz)
+    if nopt is .Some(nid) {
+        let (up, excess_mask): (UpgradeSet, u8) = rlh_split_upgrade_slots(sess, start, count)
+        let _: bool = RsNodePool.set_upgrades(mut st.world.nodes, nid, up)
+        let i: u16 = 0u16
+        while i < count {
+            let sid_u16: u16 = start + i
+            let is_excess: bool = i < 8u16 && (excess_mask & (1u8 << i.to_u8())) != 0u8
+            if is_excess {
+                let cur: storage.SlotStack = storage.ContainerSession.get_slot(sess, sid_u16)
+                if !storage.SlotStack.is_empty(cur) && cur.count > 0i32 {
+                    out.push(cur)
+                }
+                let _: bool = storage.ContainerSession.set_slot(mut sess, sid_u16, storage.SlotStack.empty())
+            } else if closing {
+                let _: bool = storage.ContainerSession.set_slot(mut sess, sid_u16, storage.SlotStack.empty())
+            }
+            i += 1u16
+        }
+    } else {
+        rlh_drain_session_range(mut sess, start, count, mut out)
+    }
+}
+
+priv fn rlh_has_uncommitted_session_slots(st: RsLiveState) -> bool {
+    if st.active_core_binding is .Some(b) {
+        match b.screen {
+            .Drive => return rlh_session_range_has_items(b.session, 0u16, b.session.slots.len().to_u16()),
+            .Io => return rlh_session_range_has_items(b.session, 0u16, b.session.slots.len().to_u16()),
+            .Security => return rlh_session_range_has_items(b.session, 0u16, b.session.slots.len().to_u16()),
+            .DiskInterface => return rlh_session_range_has_items(b.session, 0u16, b.session.slots.len().to_u16()),
+            .CraftingGrid => {
+                let alive: bool = !st.active_screen_wireless
+                    && match RsNodePool.find_at(st.world.nodes, b.session.dim, b.session.bx, b.session.by, b.session.bz) {
+                        .Some(nid) => st.world.nodes.kinds[nid.to_u64()] == RsNodeKind.CraftingGrid,
+                        .None => false,
+                    }
+                return !alive && rlh_session_range_has_items(b.session, 36u16, RS_CRAFTING_MATRIX_SLOTS.to_u16())
+            },
+            .PatternGrid => {
+                let alive: bool = !st.active_screen_wireless
+                    && match RsNodePool.find_at(st.world.nodes, b.session.dim, b.session.bx, b.session.by, b.session.bz) {
+                        .Some(nid) => st.world.nodes.kinds[nid.to_u64()] == RsNodeKind.PatternGrid,
+                        .None => false,
+                    }
+                return !alive && rlh_session_range_has_items(b.session, RS_PG_SLOT_BLANK, 2u16)
+            },
+            _ => return false,
+        }
+    }
+    if st.active_device_binding is .Some(db) {
+        match db.screen {
+            .Constructor => {
+                let alive: bool = rlh_resolve_binding_node(st, RsNodeKind.Constructor, db.node_id, db.session.dim, db.session.bx, db.session.by, db.session.bz).is_some()
+                if !alive { return rlh_session_range_has_items(db.session, 1u16, RS_DEV_UPGRADE_SLOTS) }
+                let (_, ex): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 1u16, RS_DEV_UPGRADE_SLOTS)
+                return ex != 0u8
+            },
+            .Destructor => {
+                let alive: bool = rlh_resolve_binding_node(st, RsNodeKind.Destructor, db.node_id, db.session.dim, db.session.bx, db.session.by, db.session.bz).is_some()
+                if !alive { return rlh_session_range_has_items(db.session, 9u16, RS_DEV_UPGRADE_SLOTS) }
+                let (_, ex): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 9u16, RS_DEV_UPGRADE_SLOTS)
+                return ex != 0u8
+            },
+            .Crafter => {
+                if rlh_session_range_has_items(db.session, 0u16, 9u16) { return true }
+                let alive: bool = rlh_resolve_binding_node(st, RsNodeKind.Crafter, db.node_id, db.session.dim, db.session.bx, db.session.by, db.session.bz).is_some()
+                if !alive { return rlh_session_range_has_items(db.session, 9u16, RS_DEV_UPGRADE_SLOTS) }
+                let (_, ex): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 9u16, RS_DEV_UPGRADE_SLOTS)
+                return ex != 0u8
+            },
+            .WirelessTransmitter => {
+                let alive: bool = rlh_resolve_binding_node(st, RsNodeKind.WirelessTransmitter, db.node_id, db.session.dim, db.session.bx, db.session.by, db.session.bz).is_some()
+                if !alive { return rlh_session_range_has_items(db.session, 0u16, RS_DEV_UPGRADE_SLOTS) }
+                let (_, ex): (UpgradeSet, u8) = rlh_split_upgrade_slots(db.session, 0u16, RS_DEV_UPGRADE_SLOTS)
+                return ex != 0u8
+            },
+            .NetworkTransmitter => return rlh_session_range_has_items(db.session, 0u16, 1u16),
+            .PortableGrid => return rlh_session_range_has_items(db.session, 0u16, 2u16),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Commits lossless device upgrade slots and drains any remaining ephemeral/uncommitted
+/// non-player, non-ghost session slots so closing, reopening, or breaking a screen never voids items.
+priv fn rlh_drain_uncommitted_session_slots(
+    mut st: RsLiveState,
+    closing: bool,
+) -> (Vec<storage.SlotStack>, i32, i32, i32, i32) {
+    let out: Vec<storage.SlotStack> = Vec.new<storage.SlotStack>()
+    let dim: i32 = 0i32
+    let bx: i32 = 0i32
+    let by: i32 = 0i32
+    let bz: i32 = 0i32
+    if st.active_core_binding.is_some() {
+        let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
+        if b_opt is .Some(b) {
+            dim = b.session.dim
+            bx = b.session.bx
+            by = b.session.by
+            bz = b.session.bz
+            let sn: u16 = b.session.slots.len().to_u16()
+            match b.screen {
+                .Drive => rlh_drain_session_range(mut b.session, 0u16, sn, mut out),
+                .Io => rlh_drain_session_range(mut b.session, 0u16, sn, mut out),
+                .Security => rlh_drain_session_range(mut b.session, 0u16, sn, mut out),
+                .DiskInterface => rlh_drain_session_range(mut b.session, 0u16, sn, mut out),
+                .CraftingGrid => {
+                    let alive: bool = !st.active_screen_wireless
+                        && match RsNodePool.find_at(st.world.nodes, dim, bx, by, bz) {
+                            .Some(nid) => st.world.nodes.kinds[nid.to_u64()] == RsNodeKind.CraftingGrid,
+                            .None => false,
+                        }
+                    if !alive {
+                        rlh_drain_session_range(mut b.session, 36u16, RS_CRAFTING_MATRIX_SLOTS.to_u16(), mut out)
+                        st.rlh_cg_matrix_keys = [0u64; 9]
+                        if 45u64 < b.session.slots.len() {
+                            let _: bool = storage.ContainerSession.set_slot(mut b.session, 45u16, storage.SlotStack.empty())
+                        }
+                    }
+                },
+                .PatternGrid => {
+                    let alive: bool = !st.active_screen_wireless
+                        && match RsNodePool.find_at(st.world.nodes, dim, bx, by, bz) {
+                            .Some(nid) => st.world.nodes.kinds[nid.to_u64()] == RsNodeKind.PatternGrid,
+                            .None => false,
+                        }
+                    if !alive {
+                        rlh_drain_session_range(mut b.session, RS_PG_SLOT_BLANK, 2u16, mut out)
+                    }
+                },
+                _ => {},
+            }
+            st.active_core_binding = .Some(move b)
+        }
+    } else if st.active_device_binding.is_some() {
+        let db_opt: Option<RsDeviceBinding> = std.mem.replace(mut st.active_device_binding, Option<RsDeviceBinding>.None)
+        if db_opt is .Some(db) {
+            dim = db.session.dim
+            bx = db.session.bx
+            by = db.session.by
+            bz = db.session.bz
+            if !db.close_drained {
+                match db.screen {
+                    .Constructor => rlh_drain_device_upgrade_range(mut st, mut db.session, RsNodeKind.Constructor, db.node_id, 1u16, RS_DEV_UPGRADE_SLOTS, closing, mut out),
+                    .Destructor => rlh_drain_device_upgrade_range(mut st, mut db.session, RsNodeKind.Destructor, db.node_id, 9u16, RS_DEV_UPGRADE_SLOTS, closing, mut out),
+                    .Crafter => {
+                        rlh_drain_session_range(mut db.session, 0u16, 9u16, mut out)
+                        rlh_drain_device_upgrade_range(mut st, mut db.session, RsNodeKind.Crafter, db.node_id, 9u16, RS_DEV_UPGRADE_SLOTS, closing, mut out)
+                    },
+                    .WirelessTransmitter => rlh_drain_device_upgrade_range(mut st, mut db.session, RsNodeKind.WirelessTransmitter, db.node_id, 0u16, RS_DEV_UPGRADE_SLOTS, closing, mut out),
+                    .NetworkTransmitter => rlh_drain_session_range(mut db.session, 0u16, 1u16, mut out),
+                    .PortableGrid => rlh_drain_session_range(mut db.session, 0u16, 2u16, mut out),
+                    _ => {},
+                }
+                if closing {
+                    db.close_drained = true
+                }
+            }
+            st.active_device_binding = .Some(move db)
+        }
+    }
+    (move out, dim, bx, by, bz)
+}
+
+priv fn rlh_refund_uncommitted_session_slots_local(mut st: RsLiveState) {
+    let (drained, dim, bx, by, bz): (Vec<storage.SlotStack>, i32, i32, i32, i32) =
+        rlh_drain_uncommitted_session_slots(mut st, true)
+    let i: u64 = 0u64
+    while i < drained.len() {
+        let stk: storage.SlotStack = drained[i]
+        if !storage.SlotStack.is_empty(stk) && stk.count > 0i32 && stk.meta_id != storage.META_ID_INVALID {
+            let rk: resource.ResourceKey = rlh_carried_to_player_key(mut st, stk)
+            if !resource.key_is_empty(rk) {
+                let want: i64 = stk.count.to_i64()
+                let ins: i64 = rlh_player_inv_insert(mut st, rk, want, false)
+                let rem: i64 = want - ins
+                if rem > 0i64 && st.rlh_pending_drops.len() < RLH_MAX_PENDING_DROPS {
+                    st.rlh_pending_drops.push(RlhPendingDrop {
+                        dim: dim
+                        x: bx
+                        y: by
+                        z: bz
+                        key_bits: rk.bits
+                        amount: rem
+                        disk_uuid_hi: 0u64
+                        disk_uuid_lo: 0u64
+                    })
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
 priv fn rlh_clear_local_bindings(mut st: RsLiveState) {
     rlh_stash_active_grid_slots(mut st)
+    rlh_refund_uncommitted_session_slots_local(mut st)
     st.active_core_binding = Option<RsScreenBinding>.None
     st.active_device_binding = Option<RsDeviceBinding>.None
     st.active_screen_wireless = false
@@ -2651,6 +3073,7 @@ priv fn rlh_materialize_local_binding(
     wireless: bool,
 ) {
     rlh_stash_active_grid_slots(mut st)
+    rlh_refund_uncommitted_session_slots_local(mut st)
     let pid: u64 = st.local_session_player_id
     st.active_screen_wireless = wireless
     if screen == RsActiveScreen.None {
@@ -3915,42 +4338,7 @@ priv fn rlh_handle_grid_click(mut st: RsLiveState, slot: u16, shift: bool) -> bo
 }
 
 priv fn rlh_handle_drive_click(mut st: RsLiveState, slot: u16) -> bool {
-    if !rlh_has_perm(st, PERM_MODIFY) {
-        return false
-    }
-    let su: u64 = slot.to_u64()
-    if su >= RS_DISK_DRIVE_SLOTS {
-        return false
-    }
-    let .Some(drive_nid) = rlh_resolve_drive_node(st) else {
-        return false
-    }
-    let di: u64 = st.world.nodes.payload_idx[drive_nid.to_u64()].to_u64()
-    if di >= st.world.nodes.drive_slots.len() {
-        return false
-    }
-    let arr: [Option<u32>; 8] = st.world.nodes.drive_slots[di]
-    if arr[su].is_some() {
-        let removed: Option<storage.StorageDisk> = RsWorld.unmount_drive_disk(mut st.world, drive_nid, su)
-        if removed is .Some(disk) {
-            st.held_disks.push(move disk)
-            rlh_sync_grid_from_storage(mut st)
-            return true
-        }
-        return false
-    }
-    let popped: Option<storage.StorageDisk> = try {
-        .Some(st.held_disks.pop()?)
-    } catch {
-        std.NotFound { .. } => Option<storage.StorageDisk>.None,
-    }
-    if popped is .Some(disk) {
-        if RsWorld.mount_drive_disk(mut st.world, drive_nid, su, move disk) {
-            rlh_sync_grid_from_storage(mut st)
-            return true
-        }
-    }
-    false
+    rlh_drive_click_disk_slot_inner(mut st, slot.to_u64(), false, false)
 }
 
 priv fn rlh_handle_io_click(mut st: RsLiveState, slot: u16) -> bool {
@@ -4078,14 +4466,6 @@ priv fn rlh_handle_security_click(mut st: RsLiveState, slot: u16) -> bool {
     false
 }
 
-priv fn rlh_pop_held_disk(mut st: RsLiveState) -> Option<storage.StorageDisk> {
-    try {
-        .Some(st.held_disks.pop()?)
-    } catch {
-        std.NotFound { .. } => Option<storage.StorageDisk>.None,
-    }
-}
-
 priv fn rlh_handle_disk_interface_click(mut st: RsLiveState, slot: u16) -> bool {
     if !rlh_has_perm(st, PERM_MODIFY) {
         return false
@@ -4095,36 +4475,64 @@ priv fn rlh_handle_disk_interface_click(mut st: RsLiveState, slot: u16) -> bool 
         return false
     }
     let su: u64 = slot.to_u64()
-    if su < DISK_MANIP_INPUT_SLOTS {
-        if DiskManipulator.has_input(st.phase2.manipulators[idx], su) {
-            if DiskManipulator.take_input(mut st.phase2.manipulators[idx], su) is .Some(disk) {
-                st.held_disks.push(move disk)
-                return true
-            }
-            return false
-        }
-        if rlh_pop_held_disk(mut st) is .Some(disk) {
-            if DiskManipulator.put_input(mut st.phase2.manipulators[idx], su, move disk) is .Some(old) {
-                st.held_disks.push(move old)
-            }
-            return true
-        }
-        return false
-    }
     if su < DISK_MANIP_SLOTS {
-        let out_s: u64 = su - DISK_MANIP_INPUT_SLOTS
-        if DiskManipulator.has_output(st.phase2.manipulators[idx], out_s) {
-            if DiskManipulator.take_output(mut st.phase2.manipulators[idx], out_s) is .Some(disk) {
-                st.held_disks.push(move disk)
+        if st.active_screen == RsActiveScreen.DiskInterface {
+            let _: bool = RsLiveState.ensure_active_binding(mut st)
+        }
+        let is_in: bool = su < DISK_MANIP_INPUT_SLOTS
+        let sub: u64 = if is_in { su } else { su - DISK_MANIP_INPUT_SLOTS }
+        let occupied: bool = if is_in {
+            DiskManipulator.has_input(st.phase2.manipulators[idx], sub)
+        } else {
+            DiskManipulator.has_output(st.phase2.manipulators[idx], sub)
+        }
+        let carried: storage.SlotStack = match st.active_core_binding {
+            .Some(b) => b.session.carried,
+            .None => storage.SlotStack.empty(),
+        }
+        if occupied {
+            let taken: Option<storage.StorageDisk> = if is_in {
+                DiskManipulator.take_input(mut st.phase2.manipulators[idx], sub)
+            } else {
+                DiskManipulator.take_output(mut st.phase2.manipulators[idx], sub)
+            }
+            let .Some(disk_raw) = taken else {
+                return false
+            }
+            let disk: storage.StorageDisk = move disk_raw
+            if !rlh_give_unmounted_disk_item(mut st, mut disk, carried, false) {
+                if is_in {
+                    let _: Option<storage.StorageDisk> = DiskManipulator.put_input(mut st.phase2.manipulators[idx], sub, move disk)
+                } else {
+                    let _: Option<storage.StorageDisk> = DiskManipulator.put_output(mut st.phase2.manipulators[idx], sub, move disk)
+                }
+                return false
+            }
+            let did: u32 = rs_disk_item_id(disk)
+            let dref: RsDiskRefComponent = RsDiskRefComponent.from_disk(disk, did)
+            if !rlh_is_pristine_blank_disk(st, disk, dref) {
+                rlh_push_held_disk_unique(mut st, move disk)
+            }
+            rs_sync_active_session_from_player_inv(mut st)
+            return true
+        }
+        // Require a real carried disk item; never pop `st.held_disks` for free.
+        if carried.count > 0i32 && carried.meta_id != storage.META_ID_INVALID {
+            if rlh_disk_item_id_from_slot_stack(st, carried) is .Some((did, meta)) {
+                let .Some(disk) = rlh_try_take_or_make_disk(mut st, did, meta) else {
+                    return false
+                }
+                let prev: Option<storage.StorageDisk> = if is_in {
+                    DiskManipulator.put_input(mut st.phase2.manipulators[idx], sub, move disk)
+                } else {
+                    DiskManipulator.put_output(mut st.phase2.manipulators[idx], sub, move disk)
+                }
+                if prev is .Some(old) {
+                    rlh_push_held_disk_unique(mut st, move old)
+                }
+                rlh_consume_one_core_carried(mut st)
                 return true
             }
-            return false
-        }
-        if rlh_pop_held_disk(mut st) is .Some(disk) {
-            if DiskManipulator.put_output(mut st.phase2.manipulators[idx], out_s, move disk) is .Some(old) {
-                st.held_disks.push(move old)
-            }
-            return true
         }
         return false
     }
@@ -4634,9 +5042,53 @@ pub fn rs_disk_item_id(disk: storage.StorageDisk) -> u32 {
     }
 }
 
-/// Returns the `resource.ResourceKey` corresponding to `disk`'s dropped disk item.
+/// Returns the canonical `resource.ResourceKey` corresponding to `disk`'s dropped disk item.
 pub fn rs_disk_drop_key(disk: storage.StorageDisk) -> resource.ResourceKey {
-    rlh_ikey(rs_disk_item_id(disk))
+    let did: u32 = rs_disk_item_id(disk)
+    let ck: content.CanonicalKey = rs_canonical_item_key(did)
+    if !content.CanonicalKey.is_empty(ck) {
+        let rk: resource.ResourceKey = rs_canonical_to_resource_key(ck, 0u32)
+        if !resource.key_is_empty(rk) {
+            return rk
+        }
+    }
+    rlh_ikey(did)
+}
+
+priv fn rlh_register_canonical_disk_key(mut st: RsLiveState, did: u32, meta_id: u32) -> (resource.ResourceKey, u64) {
+    let ck: content.CanonicalKey = rs_canonical_item_key(did)
+    if !content.CanonicalKey.is_empty(ck) {
+        let rk: resource.ResourceKey = rs_canonical_to_resource_key(ck, meta_id)
+        if !resource.key_is_empty(rk) {
+            let base_b: u64 = resource.key_base(rk).bits
+            if base_b != 0u64
+                && RsGridMetaTable.resolve_key_by_hash(st.grid.meta, ck.id_hash).is_none()
+                && RsGridMetaTable.resolve_key_by_bits(st.grid.meta, base_b).is_none()
+            {
+                let no_tags: [str; 0] = []
+                let path: str = rs_item_path(did)
+                let full_id: str = if path.len() > 0u64 { "${RS_MOD_ID}:${path}" } else { "" }
+                let _: u32 = RsGridMetaTable.upsert(mut st.grid.meta, ck, full_id, "", "", no_tags, "")
+            }
+            return (rk, ck.id_hash)
+        }
+    }
+    let fb: resource.ResourceKey = resource.key_with_meta(rlh_ikey(did), meta_id)
+    (fb, fb.bits)
+}
+
+priv fn rlh_is_pristine_blank_disk(
+    st: RsLiveState,
+    disk: storage.StorageDisk,
+    dref: RsDiskRefComponent,
+) -> bool {
+    if storage.StorageDisk.used(disk) > 0i64 || disk.uuid_hi != RLH_DISK_UUID_HI {
+        return false
+    }
+    if rs_encode_disk_ref_mcp1(dref) is .Some(raw) {
+        return component.ComponentInternTable.lookup_id_by_bytes(st.components, raw.view_of()).is_none()
+    }
+    false
 }
 
 priv fn rlh_disk_item_key(disk: storage.StorageDisk) -> u64 {
@@ -6247,7 +6699,11 @@ priv fn rlh_push_disk_drop(
     }
     let did: u32 = rs_disk_item_id(d)
     let dref: RsDiskRefComponent = RsDiskRefComponent.from_disk(d, did)
-    let dmeta: u32 = rs_intern_disk_ref(mut st.components, dref) ?? 0u32
+    let dmeta: u32 = if rlh_is_pristine_blank_disk(st, d, dref) {
+        0u32
+    } else {
+        rs_intern_disk_ref(mut st.components, dref) ?? 0u32
+    }
     out.disks.push(move d)
     out.disk_meta_ids.push(dmeta)
     let dck: content.CanonicalKey = rs_canonical_item_key(did)
@@ -6297,12 +6753,21 @@ priv fn rlh_push_slot_stack_drop(
     if resource.key_is_empty(rk) {
         return
     }
+    let raw_ck: content.CanonicalKey = content.CanonicalKey.new(content.RES_KIND_ITEM, stack.item_hash)
     let sck: content.CanonicalKey = if !content.CanonicalKey.is_empty(pat_ck) && stack.item_hash == pat_ck.id_hash {
         pat_ck
+    } else if RsGridMetaTable.resolve_key_by_hash(st.grid.meta, stack.item_hash) is .Some(ck_h) {
+        ck_h
+    } else if RsGridMetaTable.resolve_key_by_bits(st.grid.meta, rk.bits) is .Some(ck_b) {
+        ck_b
+    } else if stack.item_hash != 0u64
+        && stack.item_hash != rk.bits
+        && stack.item_hash != resource.key_base(rk).bits
+        && content.canonical_to_resource_key_bits(raw_ck, 0u32) == .Some(resource.key_base(rk).bits)
+    {
+        raw_ck
     } else {
-        RsGridMetaTable.resolve_key_by_hash(st.grid.meta, stack.item_hash)
-            ?? (RsGridMetaTable.resolve_key_by_bits(st.grid.meta, rk.bits)
-                ?? (content.canonical_from_resource_key_bridge(rk.bits) ?? content.CanonicalKey.empty()))
+        content.canonical_from_resource_key_bridge(rk.bits) ?? content.CanonicalKey.empty()
     }
     rlh_push_item_drop(mut out, resource.stack_new(rk, stack.count.to_i64()), stack.meta_id, sck)
 }
@@ -6337,6 +6802,31 @@ pub fn rs_handle_block_break_by(
     let ckey: content.CanonicalKey = rs_canonical_block_item_key(base_id, drop_col)
     let block_key: u32 = rs_canonical_id28(ckey)
     let pi: u64 = st.world.nodes.payload_idx[nu].to_u64()
+    // Commit/drain any open device or ephemeral core session bound to this block before reading
+    // `upgrades[nu]` and removing the node, so committed upgrades drop once and excess never voids.
+    if !st.active_screen_wireless {
+        let dev_bound_here: bool = match st.active_device_binding {
+            .Some(db) => db.session.dim == dim && db.session.bx == x && db.session.by == y && db.session.bz == z,
+            .None => false,
+        }
+        let core_ephem_here: bool = match st.active_core_binding {
+            .Some(b) => b.session.dim == dim && b.session.bx == x && b.session.by == y && b.session.bz == z
+                && (b.screen == RsCoreScreen.Drive
+                    || b.screen == RsCoreScreen.Io
+                    || b.screen == RsCoreScreen.Security
+                    || b.screen == RsCoreScreen.DiskInterface),
+            .None => false,
+        }
+        if dev_bound_here || core_ephem_here {
+            let (ephem, _, _, _, _): (Vec<storage.SlotStack>, i32, i32, i32, i32) =
+                rlh_drain_uncommitted_session_slots(mut st, true)
+            let ei: u64 = 0u64
+            while ei < ephem.len() {
+                rlh_push_slot_stack_drop(st, mut out, ephem[ei], 0u64)
+                ei += 1u64
+            }
+        }
+    }
     let up: UpgradeSet = st.world.nodes.upgrades[nu]
     let sync_grid: bool = false
 
@@ -6470,7 +6960,7 @@ pub fn rs_handle_block_break_by(
                 }
                 st.phase2.security_managers[pi].cards.clear()
                 let fb_mask: u8 = st.phase2.security_managers[pi].default_mask & PERM_ALL
-                if fb_mask != PERM_NONE {
+                if st.phase2.security_managers[pi].has_fallback_card {
                     let fb_mid: u32 = rs_intern_fallback_security_card(
                         mut st.components,
                         FallbackSecurityCard.new(fb_mask),
@@ -6480,8 +6970,9 @@ pub fn rs_handle_block_break_by(
                     // double-release fb_mid on a creative break).
                     let fb_ck: content.CanonicalKey = rs_canonical_item_key(RS_FALLBACK_SECURITY_CARD)
                     rlh_push_item_drop(mut out, resource.stack_new(rlh_ikey(RS_FALLBACK_SECURITY_CARD), 1i64), fb_mid, fb_ck)
-                    st.phase2.security_managers[pi].default_mask = PERM_NONE
+                    st.phase2.security_managers[pi].has_fallback_card = false
                 }
+                st.phase2.security_managers[pi].default_mask = PERM_NONE
                 st.phase2.security_managers[pi].active = false
                 if st.active_screen == RsActiveScreen.Security && st.selected_security_idx == pi {
                     st.selected_security_card = RS_NO_SELECTION
@@ -8627,6 +9118,7 @@ pub fn rs_wrench_dismantle(
         }
     } else if kind == RsNodeKind.SecurityManager && pi < st.phase2.security_managers.len() {
         dism.fallback_mask = st.phase2.security_managers[pi].default_mask & PERM_ALL
+        dism.has_fallback_card = st.phase2.security_managers[pi].has_fallback_card
         let ci: u64 = 0u64
         while ci < st.phase2.security_managers[pi].cards.len() {
             dism.security_cards.push(st.phase2.security_managers[pi].cards[ci])
@@ -8646,6 +9138,7 @@ pub fn rs_wrench_dismantle(
     }
     let has_payload: bool = dism.stored_energy > 0i64
         || dism.fallback_mask != 0u8
+        || dism.has_fallback_card
         || dism.disks.len() > 0u64
         || dism.patterns.len() > 0u64
         || dism.security_cards.len() > 0u64
@@ -8680,42 +9173,86 @@ pub fn rs_wrench_dismantle(
                 }
                 pdi += 1u64
             }
-            if kind == RsNodeKind.SecurityManager && dism.fallback_mask != PERM_NONE {
+            if kind == RsNodeKind.SecurityManager && dism.has_fallback_card {
                 // `dism.fallback_mask` is preserved inside `dmeta` on the dismantled block item;
-                // strip the loose FallbackSecurityCard drop and release its interned meta_id so
-                // wrench dismantle cannot duplicate it.
+                // strip at most 1 (the single installed) FallbackSecurityCard drop and release its
+                // interned meta_id, keeping any uncommitted open-session slot-18 fallback card.
                 let fb_ck: content.CanonicalKey = rs_canonical_item_key(RS_FALLBACK_SECURITY_CARD)
                 let fb_raw_base: u64 = resource.key_base(rlh_ikey(RS_FALLBACK_SECURITY_CARD)).bits
                 let fb_can_base: u64 = rs_canonical_to_resource_key(fb_ck, 0u32).bits
-                let keep_items: Vec<resource.ResourceStack> = Vec.with_capacity<resource.ResourceStack>(res.items.len())
-                let keep_metas: Vec<u32> = Vec.with_capacity<u32>(res.item_meta_ids.len())
+                let expected_fb_mid: Option<u32> = match rs_encode_fallback_security_card_mcp1(FallbackSecurityCard.new(dism.fallback_mask)) {
+                    .Some(raw_fb) => component.ComponentInternTable.lookup_id_by_bytes(st.components, raw_fb.view_of()),
+                    .None => Option<u32>.None,
+                }
+                // Installed card is pushed after any drained session slot, using `fb_raw_base`.
+                let strip_idx: Option<u64> = Option<u64>.None
+                let fallback_idx: Option<u64> = Option<u64>.None
                 let fi: u64 = 0u64
                 while fi < res.items.len() {
                     let st_i: resource.ResourceStack = res.items[fi]
                     let mid_i: u32 = if fi < res.item_meta_ids.len() { res.item_meta_ids[fi] } else { 0u32 }
                     let base_i: u64 = resource.key_base(st_i.key).bits
-                    if base_i == fb_raw_base || (fb_can_base != 0u64 && base_i == fb_can_base) {
-                        if mid_i != component.META_ID_EMPTY {
-                            let _: bool = component.ComponentInternTable.release(mut st.components, mid_i)
-                        }
-                    } else {
-                        keep_items.push(st_i)
-                        keep_metas.push(mid_i)
+                    if st_i.amount > 0i64 && base_i == fb_raw_base && (expected_fb_mid.is_none() || expected_fb_mid == .Some(mid_i)) {
+                        strip_idx = .Some(fi)
+                    } else if st_i.amount > 0i64 && (base_i == fb_raw_base || (fb_can_base != 0u64 && base_i == fb_can_base)) {
+                        fallback_idx = .Some(fi)
                     }
                     fi += 1u64
                 }
-                res.items = move keep_items
-                res.item_meta_ids = move keep_metas
-                if !content.CanonicalKey.is_empty(fb_ck) {
-                    let keep_pd: Vec<RsPreservedDrop> = Vec.with_capacity<RsPreservedDrop>(res.preserved_drops.len())
+                let chosen: Option<u64> = if strip_idx.is_some() { strip_idx } else { fallback_idx }
+                let stripped_any: bool = false
+                let stripped_mid: u32 = 0u32
+                if chosen is .Some(ci_strip) {
+                    let keep_items: Vec<resource.ResourceStack> = Vec.with_capacity<resource.ResourceStack>(res.items.len())
+                    let keep_metas: Vec<u32> = Vec.with_capacity<u32>(res.item_meta_ids.len())
+                    fi = 0u64
+                    while fi < res.items.len() {
+                        let st_i: resource.ResourceStack = res.items[fi]
+                        let mid_i: u32 = if fi < res.item_meta_ids.len() { res.item_meta_ids[fi] } else { 0u32 }
+                        if fi == ci_strip {
+                            stripped_any = true
+                            stripped_mid = mid_i
+                            if st_i.amount > 1i64 {
+                                keep_items.push(resource.stack_new(st_i.key, st_i.amount - 1i64))
+                                keep_metas.push(mid_i)
+                            } else if mid_i != component.META_ID_EMPTY {
+                                let _: bool = component.ComponentInternTable.release(mut st.components, mid_i)
+                            }
+                        } else {
+                            keep_items.push(st_i)
+                            keep_metas.push(mid_i)
+                        }
+                        fi += 1u64
+                    }
+                    res.items = move keep_items
+                    res.item_meta_ids = move keep_metas
+                }
+                if stripped_any && !content.CanonicalKey.is_empty(fb_ck) {
+                    let pd_strip: Option<u64> = Option<u64>.None
                     let pi2: u64 = 0u64
                     while pi2 < res.preserved_drops.len() {
-                        if res.preserved_drops[pi2].key != fb_ck {
-                            keep_pd.push(res.preserved_drops[pi2])
+                        let pd: RsPreservedDrop = res.preserved_drops[pi2]
+                        if pd.key == fb_ck && pd.meta_id == stripped_mid && pd.count > 0i64 {
+                            pd_strip = .Some(pi2)
                         }
                         pi2 += 1u64
                     }
-                    res.preserved_drops = move keep_pd
+                    if pd_strip is .Some(pds) {
+                        let keep_pd: Vec<RsPreservedDrop> = Vec.with_capacity<RsPreservedDrop>(res.preserved_drops.len())
+                        pi2 = 0u64
+                        while pi2 < res.preserved_drops.len() {
+                            let pd: RsPreservedDrop = res.preserved_drops[pi2]
+                            if pi2 == pds {
+                                if pd.count > 1i64 {
+                                    keep_pd.push(RsPreservedDrop { key: pd.key, count: pd.count - 1i64, meta_id: pd.meta_id })
+                                }
+                            } else {
+                                keep_pd.push(pd)
+                            }
+                            pi2 += 1u64
+                        }
+                        res.preserved_drops = move keep_pd
+                    }
                 }
             }
         }
@@ -8898,7 +9435,14 @@ priv fn rlh_block_place_with_meta_checked(
                 i += 1u64
             }
         } else if kind == RsNodeKind.SecurityManager && pi < st.phase2.security_managers.len() {
-            SecurityManager.set_default_mask(mut st.phase2.security_managers[pi], dism.fallback_mask)
+            if dism.has_fallback_card {
+                SecurityManager.apply_fallback_card(
+                    mut st.phase2.security_managers[pi],
+                    .Some(FallbackSecurityCard.new(dism.fallback_mask)),
+                )
+            } else {
+                SecurityManager.set_default_mask(mut st.phase2.security_managers[pi], dism.fallback_mask)
+            }
             let ci: u64 = 0u64
             while ci < dism.security_cards.len() {
                 SecurityManager.set_card(mut st.phase2.security_managers[pi], dism.security_cards[ci])
@@ -9558,6 +10102,9 @@ priv fn rlh_pop_held_disk_by_uuid(mut st: RsLiveState, hi: u64, lo: u64) -> Opti
 }
 
 priv fn rlh_try_take_or_make_disk(mut st: RsLiveState, disk_id: u32, meta_id: u32) -> Option<storage.StorageDisk> {
+    if meta_id == storage.META_ID_INVALID {
+        return .None
+    }
     if meta_id != component.META_ID_EMPTY {
         if !component.ComponentInternTable.contains(st.components, meta_id) {
             return .None
@@ -9592,7 +10139,10 @@ pub fn rs_drive_insert_from_player_slot(
     player_slot: u64,
     target_disk_slot: Option<u64>,
 ) -> bool {
-    if !rlh_has_perm(st, PERM_MODIFY) || player_slot >= resource.Inventory.slot_count(st.player_inv) {
+    if !rlh_has_perm(st, PERM_MODIFY)
+        || player_slot >= resource.Inventory.slot_count(st.player_inv)
+        || rlh_player_inv_slot_is_opaque(st, player_slot)
+    {
         return false
     }
     let .Some(drive_nid) = rlh_resolve_drive_node(st) else {
@@ -9641,6 +10191,10 @@ pub fn rs_drive_insert_from_player_slot(
         return false
     }
     let _: resource.ResourceStack = resource.Inventory.extract_at(mut st.player_inv, player_slot, 1i64, false)
+    if st.player_inv_slots_valid && player_slot < RS_PLAYER_INV_SLOTS.to_u64() {
+        let after_ps: resource.ResourceStack = resource.Inventory.get(st.player_inv, player_slot)
+        st.player_inv_slots[player_slot] = rlh_player_inv_slot_to_stack(st, player_slot, after_ps)
+    }
     RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
     rlh_sync_grid_from_storage(mut st)
     rs_sync_active_session_from_player_inv(mut st)
@@ -9688,12 +10242,10 @@ priv fn rlh_player_slot_to_carried_stack(
     cur: resource.ResourceStack,
 ) -> (storage.SlotStack, i64) {
     let is_disk: bool = rs_disk_item_id_from_key(cur.key).is_some()
+    let cache_ok: bool = rlh_slot_cache_matches_key(st, slot_idx, cur.key)
     let max_stk: i32 = if is_disk {
         1i32
-    } else if st.player_inv_slots_valid
-        && slot_idx < RS_PLAYER_INV_SLOTS.to_u64()
-        && st.player_inv_slots[slot_idx].max_stack > 0i32
-    {
+    } else if cache_ok && st.player_inv_slots[slot_idx].max_stack > 0i32 {
         st.player_inv_slots[slot_idx].max_stack
     } else {
         rlh_item_max_stack(st, cur.key, 0u64)
@@ -9709,21 +10261,58 @@ priv fn rlh_player_slot_to_carried_stack(
         || RsGridMetaTable.resolve_key_by_hash(st.grid.meta, cur.key.bits).is_some()
     let meta: u32 = if !is_raw {
         resource.key_meta_hash(cur.key)
-    } else if st.player_inv_slots_valid && slot_idx < RS_PLAYER_INV_SLOTS.to_u64() {
+    } else if cache_ok {
         st.player_inv_slots[slot_idx].meta_id
     } else {
         0u32
     }
-    (storage.SlotStack.new(cur.key.bits, take_i64.to_i32(), max_stk, meta), take_i64)
+    let out_hash: u64 = if cache_ok { st.player_inv_slots[slot_idx].item_hash } else { cur.key.bits }
+    (storage.SlotStack.new(out_hash, take_i64.to_i32(), max_stk, meta), take_i64)
+}
+
+priv fn rlh_set_player_slot_cache_from_carried(
+    mut st: RsLiveState,
+    slot_idx: u64,
+    rk: resource.ResourceKey,
+    carried: storage.SlotStack,
+    count: i64,
+    max_stack: i64,
+) {
+    if !st.player_inv_slots_valid || slot_idx >= RS_PLAYER_INV_SLOTS.to_u64() {
+        return
+    }
+    if count <= 0i64 || resource.key_is_empty(rk) {
+        st.player_inv_slots[slot_idx] = storage.SlotStack.empty()
+        return
+    }
+    let cnt_i32: i32 = if count > 64i64 { 64i32 } else { count.to_i32() }
+    let ms_i32: i32 = if max_stack > 0i64 && max_stack <= 64i64 { max_stack.to_i32() } else { 64i32 }
+    let ih: u64 = if carried.item_hash != 0u64
+        && (RsGridMetaTable.resolve_key_by_hash(st.grid.meta, carried.item_hash).is_some()
+            || resource.key_kind_raw(resource.key_from_bits(carried.item_hash)) != 0u8)
+    {
+        carried.item_hash
+    } else {
+        rlh_slot_hash_with_meta(st, rk)
+    }
+    let meta: u32 = if resource.key_kind_raw(rk) == 0u8
+        && RsGridMetaTable.resolve_key_by_hash(st.grid.meta, rk.bits).is_none()
+    {
+        resource.key_meta_hash(rk)
+    } else {
+        carried.meta_id
+    }
+    st.player_inv_slots[slot_idx] = storage.SlotStack.new(ih, cnt_i32, ms_i32, meta)
 }
 
 priv fn rlh_carried_to_player_key(mut st: RsLiveState, carried: storage.SlotStack) -> resource.ResourceKey {
     if rlh_disk_item_id_from_slot_stack(st, carried) is .Some((did, meta)) {
+        let (canon_dk, _): (resource.ResourceKey, u64) = rlh_register_canonical_disk_key(mut st, did, meta)
         let raw_dk: resource.ResourceKey = rlh_ghost_hash_to_resource_key(st, carried.item_hash, meta)
-        if !resource.key_is_empty(raw_dk) {
+        if !resource.key_is_empty(raw_dk) && resource.key_base(raw_dk) != rlh_ikey(did) {
             return raw_dk
         }
-        return resource.key_with_meta(rlh_ikey(did), meta)
+        return canon_dk
     }
     rlh_register_and_resolve_raw_item_key(mut st, carried.item_hash, carried.meta_id)
 }
@@ -9733,23 +10322,48 @@ priv fn rlh_apply_generic_player_slot_click(
     slot_idx: u64,
     mut carried: storage.SlotStack,
 ) -> bool {
-    if slot_idx >= resource.Inventory.slot_count(st.player_inv) {
+    if slot_idx >= resource.Inventory.slot_count(st.player_inv)
+        || rlh_player_inv_slot_is_opaque(st, slot_idx)
+    {
         return false
     }
     let cur: resource.ResourceStack = resource.Inventory.get(st.player_inv, slot_idx)
+    if !resource.stack_is_empty(cur) {
+        let cur_is_raw: bool = resource.key_kind_raw(cur.key) != 0u8
+            || RsGridMetaTable.resolve_key_by_hash(st.grid.meta, cur.key.bits).is_some()
+        if !cur_is_raw && resource.key_meta_hash(cur.key) == storage.META_ID_INVALID {
+            return false
+        }
+        if rlh_slot_cache_matches_key(st, slot_idx, cur.key)
+            && st.player_inv_slots[slot_idx].meta_id == storage.META_ID_INVALID
+        {
+            return false
+        }
+    }
     if storage.SlotStack.is_empty(carried) {
         if resource.stack_is_empty(cur) || cur.amount <= 0i64 {
             return false
         }
         let (next_car, take_i64): (storage.SlotStack, i64) = rlh_player_slot_to_carried_stack(st, slot_idx, cur)
-        if take_i64 <= 0i64 {
+        if take_i64 <= 0i64 || next_car.meta_id == storage.META_ID_INVALID {
             return false
         }
-        let _: resource.ResourceStack = resource.Inventory.extract_at(mut st.player_inv, slot_idx, take_i64, false)
-        carried = next_car
+        let pulled: resource.ResourceStack = resource.Inventory.extract_at(mut st.player_inv, slot_idx, take_i64, false)
+        if resource.stack_is_empty(pulled) || pulled.amount <= 0i64 {
+            return false
+        }
+        if st.player_inv_slots_valid && slot_idx < RS_PLAYER_INV_SLOTS.to_u64() {
+            let after: resource.ResourceStack = resource.Inventory.get(st.player_inv, slot_idx)
+            st.player_inv_slots[slot_idx] = rlh_player_inv_slot_to_stack(st, slot_idx, after)
+        }
+        carried = if pulled.amount == take_i64 {
+            next_car
+        } else {
+            storage.SlotStack.new(next_car.item_hash, pulled.amount.to_i32(), next_car.max_stack, next_car.meta_id)
+        }
         return true
     }
-    if rlh_player_inv_slot_is_opaque(st, slot_idx) || carried.count <= 0i32 {
+    if carried.count <= 0i32 || carried.meta_id == storage.META_ID_INVALID {
         return false
     }
     let c_rk: resource.ResourceKey = rlh_carried_to_player_key(mut st, carried)
@@ -9769,7 +10383,8 @@ priv fn rlh_apply_generic_player_slot_click(
     if resource.stack_is_empty(cur) {
         let place_amt: i64 = if is_car_disk { 1i64 } else if c_amt > c_max { c_max } else { c_amt }
         resource.Inventory.set(mut st.player_inv, slot_idx, resource.stack_new(c_rk, place_amt))
-        let rem_empty: i64 = if is_car_disk { 0i64 } else { c_amt - place_amt }
+        rlh_set_player_slot_cache_from_carried(mut st, slot_idx, c_rk, carried, place_amt, c_max)
+        let rem_empty: i64 = c_amt - place_amt
         carried = if rem_empty <= 0i64 {
             storage.SlotStack.empty()
         } else {
@@ -9778,8 +10393,7 @@ priv fn rlh_apply_generic_player_slot_click(
         return true
     }
     let is_cur_disk: bool = rs_disk_item_id_from_key(cur.key).is_some()
-    let merge_max: i64 = if st.player_inv_slots_valid
-        && slot_idx < RS_PLAYER_INV_SLOTS.to_u64()
+    let merge_max: i64 = if rlh_slot_cache_matches_key(st, slot_idx, cur.key)
         && st.player_inv_slots[slot_idx].max_stack > 0i32
         && st.player_inv_slots[slot_idx].max_stack.to_i64() < c_max
     {
@@ -9793,7 +10407,9 @@ priv fn rlh_apply_generic_player_slot_click(
         if add <= 0i64 {
             return false
         }
-        resource.Inventory.set(mut st.player_inv, slot_idx, resource.stack_new(cur.key, cur.amount + add))
+        let next_amt: i64 = cur.amount + add
+        resource.Inventory.set(mut st.player_inv, slot_idx, resource.stack_new(cur.key, next_amt))
+        rlh_set_player_slot_cache_from_carried(mut st, slot_idx, cur.key, carried, next_amt, merge_max)
         let rem: i64 = c_amt - add
         carried = if rem <= 0i64 {
             storage.SlotStack.empty()
@@ -9803,9 +10419,16 @@ priv fn rlh_apply_generic_player_slot_click(
         return true
     }
     if cur.amount > 0i64 && cur.amount <= 64i64 {
-        let (next_car, _): (storage.SlotStack, i64) = rlh_player_slot_to_carried_stack(st, slot_idx, cur)
-        let place_amt: i64 = if is_car_disk { 1i64 } else { c_amt }
-        resource.Inventory.set(mut st.player_inv, slot_idx, resource.stack_new(c_rk, place_amt))
+        let (next_car, take_i64): (storage.SlotStack, i64) = rlh_player_slot_to_carried_stack(st, slot_idx, cur)
+        // Refuse swaps that would discard any remainder of either stack.
+        if take_i64 != cur.amount || next_car.count.to_i64() != cur.amount || next_car.meta_id == storage.META_ID_INVALID {
+            return false
+        }
+        if c_amt > c_max || (is_car_disk && c_amt != 1i64) {
+            return false
+        }
+        resource.Inventory.set(mut st.player_inv, slot_idx, resource.stack_new(c_rk, c_amt))
+        rlh_set_player_slot_cache_from_carried(mut st, slot_idx, c_rk, carried, c_amt, c_max)
         carried = next_car
         return true
     }
@@ -9869,11 +10492,145 @@ pub fn rs_drive_click_player_slot(mut st: RsLiveState, slot_idx: u64, shift: boo
 }
 
 /// Handles clicking a Disk Drive disk slot (`0..8`) from `gui_sdk`.
-/// Clicking an empty slot mounts the carried disk (or pops a disk from `held_disks`);
-/// clicking an occupied slot unmounts it into `player_inv` (or `carried`) while preserving
-/// contents in `held_disks` referenced by its `MCP1` `meta_id`. Returns `true` when changed.
+/// Clicking an empty slot mounts and consumes the carried disk item (never popping
+/// `held_disks` for free); clicking an occupied slot unmounts it into `player_inv` (or `carried`)
+/// with its canonical item hash while preserving non-blank contents in `held_disks` referenced
+/// by its `MCP1` `meta_id`. Returns `true` when changed.
 pub fn rs_drive_click_disk_slot(mut st: RsLiveState, slot_idx: u64, shift: bool) -> bool {
     rlh_drive_handle_sdk_slot_click(mut st, true, slot_idx, shift)
+}
+
+priv fn rlh_consume_one_core_carried(mut st: RsLiveState) {
+    if st.active_core_binding.is_some() {
+        let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
+        if b_opt is .Some(b) {
+            let cur: storage.SlotStack = b.session.carried
+            b.session.carried = if cur.count <= 1i32 {
+                storage.SlotStack.empty()
+            } else {
+                storage.SlotStack.new(cur.item_hash, cur.count - 1i32, cur.max_stack, cur.meta_id)
+            }
+            b.session.screen_rev = rlh_next_rev(b.session.screen_rev)
+            st.active_core_binding = .Some(move b)
+        }
+    }
+}
+
+priv fn rlh_give_unmounted_disk_item(
+    mut st: RsLiveState,
+    mut disk: storage.StorageDisk,
+    carried: storage.SlotStack,
+    shift: bool,
+) -> bool {
+    if (disk.uuid_hi == 0u64 && disk.uuid_lo == 0u64) || rlh_disk_uuid_in_use(st, disk.uuid_hi, disk.uuid_lo) {
+        let (nhi, nlo): (u64, u64) = rlh_alloc_disk_uuid(mut st)
+        disk.uuid_hi = nhi
+        disk.uuid_lo = nlo
+    }
+    let did: u32 = rs_disk_item_id(disk)
+    let dref: RsDiskRefComponent = RsDiskRefComponent.from_disk(disk, did)
+    let pristine: bool = rlh_is_pristine_blank_disk(st, disk, dref)
+    let interned: bool = false
+    let dmeta: u32 = if pristine {
+        0u32
+    } else {
+        match rs_intern_disk_ref(mut st.components, dref) {
+            .Some(v) => {
+                interned = v != component.META_ID_EMPTY
+                v
+            },
+            .None => {
+                // Never strip a non-pristine disk's UUID by falling back to meta_id 0;
+                // return false so the caller remounts the disk intact.
+                return false
+            },
+        }
+    }
+    let (dkey, dhash): (resource.ResourceKey, u64) = rlh_register_canonical_disk_key(mut st, did, dmeta)
+    let put_in_inv: bool = shift || !storage.SlotStack.is_empty(carried) || st.active_core_binding.is_none()
+    let placed: bool = false
+    if put_in_inv {
+        placed = rlh_player_inv_insert(mut st, dkey, 1i64, false) == 1i64
+    } else if st.active_core_binding.is_some() {
+        let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
+        if b_opt is .Some(b) {
+            b.session.carried = storage.SlotStack.new(dhash, 1i32, 1i32, dmeta)
+            b.session.screen_rev = rlh_next_rev(b.session.screen_rev)
+            st.active_core_binding = .Some(move b)
+            placed = true
+        }
+    }
+    if !placed && interned {
+        let _: bool = component.ComponentInternTable.release(mut st.components, dmeta)
+    }
+    placed
+}
+
+priv fn rlh_drive_click_disk_slot_inner(
+    mut st: RsLiveState,
+    slot_idx: u64,
+    shift: bool,
+    bump_rev: bool,
+) -> bool {
+    if !rlh_has_perm(st, PERM_MODIFY) || slot_idx >= RS_DISK_DRIVE_SLOTS {
+        return false
+    }
+    if st.active_screen == RsActiveScreen.Drive {
+        let _: bool = RsLiveState.ensure_active_binding(mut st)
+    }
+    let .Some(drive_nid) = rlh_resolve_drive_node(st) else {
+        return false
+    }
+    let di: u64 = st.world.nodes.payload_idx[drive_nid.to_u64()].to_u64()
+    if di >= st.world.nodes.drive_slots.len() {
+        return false
+    }
+    let arr: [Option<u32>; 8] = st.world.nodes.drive_slots[di]
+    let carried: storage.SlotStack = match st.active_core_binding {
+        .Some(b) => b.session.carried,
+        .None => storage.SlotStack.empty(),
+    }
+    if arr[slot_idx].is_some() {
+        let .Some(disk_raw) = RsWorld.unmount_drive_disk(mut st.world, drive_nid, slot_idx) else {
+            return false
+        }
+        let disk: storage.StorageDisk = move disk_raw
+        if !rlh_give_unmounted_disk_item(mut st, mut disk, carried, shift) {
+            let _ = RsWorld.mount_drive_disk(mut st.world, drive_nid, slot_idx, move disk)
+            return false
+        }
+        let did: u32 = rs_disk_item_id(disk)
+        let dref: RsDiskRefComponent = RsDiskRefComponent.from_disk(disk, did)
+        if !rlh_is_pristine_blank_disk(st, disk, dref) {
+            rlh_push_held_disk_unique(mut st, move disk)
+        }
+        RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
+        rlh_sync_grid_from_storage(mut st)
+        rs_sync_active_session_from_player_inv(mut st)
+        if bump_rev {
+            rlh_bump_local_rev(mut st)
+        }
+        return true
+    }
+
+    if carried.count > 0i32 && carried.meta_id != storage.META_ID_INVALID {
+        if rlh_disk_item_id_from_slot_stack(st, carried) is .Some((did, meta)) {
+            let .Some(disk) = rlh_try_take_or_make_disk(mut st, did, meta) else {
+                return false
+            }
+            if !RsWorld.mount_drive_disk(mut st.world, drive_nid, slot_idx, move disk) {
+                return false
+            }
+            rlh_consume_one_core_carried(mut st)
+            RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
+            rlh_sync_grid_from_storage(mut st)
+            if bump_rev {
+                rlh_bump_local_rev(mut st)
+            }
+            return true
+        }
+    }
+    false
 }
 
 priv fn rlh_drive_handle_sdk_slot_click(
@@ -9895,97 +10652,7 @@ priv fn rlh_drive_handle_sdk_slot_click(
         }
         return rs_screen_click_player_slot(mut st, slot_idx)
     }
-
-    if slot_idx >= RS_DISK_DRIVE_SLOTS {
-        return false
-    }
-    let .Some(drive_nid) = rlh_resolve_drive_node(st) else {
-        return false
-    }
-    let di: u64 = st.world.nodes.payload_idx[drive_nid.to_u64()].to_u64()
-    if di >= st.world.nodes.drive_slots.len() {
-        return false
-    }
-    let arr: [Option<u32>; 8] = st.world.nodes.drive_slots[di]
-    let carried: storage.SlotStack = match st.active_core_binding {
-        .Some(b) => b.session.carried,
-        .None => storage.SlotStack.empty(),
-    }
-    if arr[slot_idx].is_some() {
-        let .Some(disk_raw) = RsWorld.unmount_drive_disk(mut st.world, drive_nid, slot_idx) else {
-            return false
-        }
-        let disk: storage.StorageDisk = move disk_raw
-        if (disk.uuid_hi == 0u64 && disk.uuid_lo == 0u64) || rlh_disk_uuid_in_use(st, disk.uuid_hi, disk.uuid_lo) {
-            let (nhi, nlo): (u64, u64) = rlh_alloc_disk_uuid(mut st)
-            disk.uuid_hi = nhi
-            disk.uuid_lo = nlo
-        }
-        let did: u32 = rs_disk_item_id(disk)
-        let dref: RsDiskRefComponent = RsDiskRefComponent.from_disk(disk, did)
-        let dmeta_opt: Option<u32> = rs_intern_disk_ref(mut st.components, dref)
-        let dmeta: u32 = match dmeta_opt {
-            .Some(v) => v,
-            .None => {
-                if storage.StorageDisk.used(disk) > 0i64 {
-                    let _ = RsWorld.mount_drive_disk(mut st.world, drive_nid, slot_idx, move disk)
-                    return false
-                }
-                0u32
-            },
-        }
-        let dkey: resource.ResourceKey = resource.key_with_meta(rs_disk_drop_key(disk), dmeta)
-        let put_in_inv: bool = shift || !storage.SlotStack.is_empty(carried) || st.active_core_binding.is_none()
-        let placed: bool = false
-        if put_in_inv {
-            placed = rlh_player_inv_insert(mut st, dkey, 1i64, false) == 1i64
-        } else if st.active_core_binding.is_some() {
-            let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
-            if b_opt is .Some(b) {
-                b.session.carried = storage.SlotStack.new(dkey.bits, 1i32, 1i32, dmeta)
-                b.session.screen_rev = rlh_next_rev(b.session.screen_rev)
-                st.active_core_binding = .Some(move b)
-                placed = true
-            }
-        }
-        if !placed {
-            let _ = RsWorld.mount_drive_disk(mut st.world, drive_nid, slot_idx, move disk)
-            return false
-        }
-        rlh_push_held_disk_unique(mut st, move disk)
-        RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
-        rlh_sync_grid_from_storage(mut st)
-        rs_sync_active_session_from_player_inv(mut st)
-        rlh_bump_local_rev(mut st)
-        return true
-    }
-
-    if rlh_disk_item_id_from_slot_stack(st, carried) is .Some((did, meta)) {
-        let .Some(disk) = rlh_try_take_or_make_disk(mut st, did, meta) else {
-            return false
-        }
-        if !RsWorld.mount_drive_disk(mut st.world, drive_nid, slot_idx, move disk) {
-            return false
-        }
-        if st.active_core_binding.is_some() {
-            let b_opt: Option<RsScreenBinding> = std.mem.replace(mut st.active_core_binding, Option<RsScreenBinding>.None)
-            if b_opt is .Some(b) {
-                b.session.carried = storage.SlotStack.empty()
-                b.session.screen_rev = rlh_next_rev(b.session.screen_rev)
-                st.active_core_binding = .Some(move b)
-            }
-        }
-        RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
-        rlh_sync_grid_from_storage(mut st)
-        rlh_bump_local_rev(mut st)
-        return true
-    }
-
-    if st.held_disks.len() > 0u64 && rlh_handle_drive_click(mut st, slot_idx.to_u16()) {
-        rlh_bump_local_rev(mut st)
-        return true
-    }
-    false
+    rlh_drive_click_disk_slot_inner(mut st, slot_idx, shift, true)
 }
 
 priv fn rlh_matrix_slot_matches_ing(

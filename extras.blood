@@ -1214,7 +1214,8 @@ priv fn p2_encode_payload(state: Phase2State) -> Vec<u8> fails { save.SaveError 
     while si < state.security_managers.len() {
         out.push_u64_le(state.security_managers[si].owner_hi)
         out.push_u64_le(state.security_managers[si].owner_lo)
-        out.push_byte(state.security_managers[si].default_mask & PERM_ALL)
+        let fb_flag: u8 = if state.security_managers[si].has_fallback_card { 0x40u8 } else { 0u8 }
+        out.push_byte((state.security_managers[si].default_mask & PERM_ALL) | fb_flag)
         p2_push_bool(mut out, state.security_managers[si].active)
         let cn: u64 = state.security_managers[si].cards.len()
         p2_push_len(mut out, cn)?
@@ -1642,10 +1643,12 @@ priv fn decode_phase2_budgeted(raw: [u8], mut budget: u32) -> Phase2State fails 
         pos += 8u64
         let .Some(olo) = prim.read_u64_le(p, pos) else { fail save.SaveError.Truncated }
         pos += 8u64
-        let dmask: u8 = p2_read_u8(p, mut pos)?
-        if (dmask & (~PERM_ALL)) != 0u8 {
+        let dmask_raw: u8 = p2_read_u8(p, mut pos)?
+        if (dmask_raw & (~(PERM_ALL | 0x40u8))) != 0u8 {
             fail save.SaveError.BadHeader
         }
+        let dmask: u8 = dmask_raw & PERM_ALL
+        let has_fb: bool = (dmask_raw & 0x40u8) != 0u8
         let active: bool = p2_read_bool(p, mut pos)?
         let .Some(cn_u32) = prim.read_u32_le(p, pos) else { fail save.SaveError.Truncated }
         pos += 4u64
@@ -1676,6 +1679,7 @@ priv fn decode_phase2_budgeted(raw: [u8], mut budget: u32) -> Phase2State fails 
             owner_hi: ohi
             owner_lo: olo
             default_mask: dmask
+            has_fallback_card: has_fb
             active: active
             cards: move cards
         })
