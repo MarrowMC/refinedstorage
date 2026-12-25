@@ -3061,7 +3061,7 @@ priv fn rlh_t_v47_seed_blob(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>
 priv layer RlhFaultSave(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     f: std.sync.Shared<std.sync.Mutex<RlhFaultSaveCfg>>,
-): marrow.Save {
+): marrow.Save needs { marrow.Save } {
     fn save_blob(key: u64, data: [u8]) -> bool {
         let wkey: u64 = rhk_world_blob_key()
         let reject: bool = std.sync.Shared.with_mutex<RlhFaultSaveCfg, bool>(f, |mut c: RlhFaultSaveCfg| -> bool {
@@ -3141,6 +3141,7 @@ priv layer RlhFaultSave(
             st.config.insert(key.clone(), val.clone())
         })
     }
+    ..
 }
 
 priv fn rlh_t_v38_encode_rssf(pairs: [(u64, i64)]) -> Vec<u8> {
@@ -9524,7 +9525,14 @@ test "rs_foreign_components_hardening_rc_shutdown_large_and_fallback" {
     let raw_a: Vec<u8> = rlh_t_damage_patch(42i32)
     let raw_other_mod: Vec<u8> = rlh_t_damage_patch(777i32)
     let big_patch: component.ComponentPatch = component.ComponentPatch.new()
-    let big_payload: Vec<u8> = Vec.filled<u8>(70_000u64, 0x5Au8)
+    let big_inner: Vec<u8> = Vec.filled<u8>(70_000u64, 0x5Au8)
+    let big_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(70_032u64)
+    let big_root_hdr: [u8; 3] = [10u8, 0u8, 0u8]
+    big_buf.push_bytes(big_root_hdr)
+    rhk_push_rs_nbt_byte_array_field(mut big_buf, "other_blob", big_inner.view_of())
+    let big_end: [u8; 1] = [0u8]
+    big_buf.push_bytes(big_end)
+    let big_payload: Vec<u8> = std.bytes.Bytes.into_vec(move big_buf)
     component.ComponentPatch.set_key(mut big_patch, component.KEY_CUSTOM_DATA, big_payload.view_of())
     let .Some(raw_big) = component.encode_patch_checked(big_patch) else { assert false; return }
     assert raw_big.len() > marrow.CMD_COMPONENT_INTERN_MAX_BYTES
