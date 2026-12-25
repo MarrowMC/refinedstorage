@@ -2685,7 +2685,7 @@ priv struct RgstV265Counters {
 priv layer RgstV265CountingAssets(
     sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     cnt: std.sync.Shared<std.sync.Mutex<RgstV265Counters>>,
-): marrow.Assets {
+): marrow.Assets needs { marrow.Assets } {
     fn read_asset(path_hash: u64, mut out: [u8]) -> i64 {
         std.sync.Shared.with_mutex<RgstV265Counters, ()>(cnt, |mut c: RgstV265Counters| {
             c.read_calls += 1u32
@@ -2714,6 +2714,7 @@ priv layer RgstV265CountingAssets(
             s.assets.get_view(path_hash).is_some()
         })
     }
+    ..
 }
 
 priv layer RgstV265CountingGpu(
