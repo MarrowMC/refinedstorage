@@ -5565,11 +5565,19 @@ priv fn rgs_set_ghost_filter(
                 let sc: bool = rgs_set_session_ghost_slot(mut st, (6u64 + su).to_i32(), key_bits, meta_id)
                 if idx < st.phase2.manipulators.len() {
                     let rk: resource.ResourceKey = rgs_filter_rk(mut st, key_bits, meta_id)
-                    while st.phase2.manipulators[idx].filter.keys.len() <= su {
-                        st.phase2.manipulators[idx].filter.keys.push(resource.key_empty())
+                    let prev_k: resource.ResourceKey = if su < st.phase2.manipulators[idx].filter.keys.len() {
+                        st.phase2.manipulators[idx].filter.keys[su]
+                    } else {
+                        resource.key_empty()
                     }
-                    let changed: bool = st.phase2.manipulators[idx].filter.keys[su] != rk
-                    st.phase2.manipulators[idx].filter.keys[su] = rk
+                    let changed: bool = prev_k != rk
+                    if changed {
+                        while st.phase2.manipulators[idx].filter.keys.len() <= su {
+                            st.phase2.manipulators[idx].filter.keys.push(resource.key_empty())
+                        }
+                        st.phase2.manipulators[idx].filter.keys[su] = rk
+                        rgs_trim_filter_keys(mut st.phase2.manipulators[idx].filter)
+                    }
                     return changed || sc
                 }
                 return sc
