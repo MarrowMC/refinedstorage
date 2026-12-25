@@ -676,6 +676,10 @@ priv struct RhkLiveBox {
     pub tags_loaded: bool
     /// `true` after lazy world replacement until the next `Data`-capable hook rehydrates `.clot` data.
     pub clot_rehydrate_pending: bool
+    /// `true` after lazy world hydration until the next server `WorldWrite` hook renews foreign `meta_id`s.
+    pub foreign_renew_pending: bool
+    /// `true` once this live session has written the current world save blob (so its saved `meta_id`s match this session).
+    pub saved_this_session: bool
     /// `true` once a valid `VCAT` v1 vanilla registry catalog has been ingested into `state.grid.meta`.
     pub vcat_loaded: bool
     /// `true` once host-exported vanilla `MRC2` recipes have been merged into `state.world.recipes`.
@@ -790,6 +794,8 @@ priv fn rhk_fresh_box(gen: u64) -> RhkLiveBox {
         clot_recipe_ids: Vec.new<u32>()
         tags_loaded: false
         clot_rehydrate_pending: false
+        foreign_renew_pending: false
+        saved_this_session: false
         vcat_loaded: false
         vanilla_recipes_loaded: false
         vanilla_tags_loaded: false
@@ -1030,6 +1036,8 @@ priv fn rhk_reset_box_in_place(
     box_val.clot_recipe_ids.clear()
     box_val.tags_loaded = false
     box_val.clot_rehydrate_pending = false
+    box_val.foreign_renew_pending = false
+    box_val.saved_this_session = false
     box_val.vcat_loaded = false
     box_val.vanilla_recipes_loaded = false
     box_val.vanilla_tags_loaded = false
@@ -2449,6 +2457,8 @@ priv fn rhk_ensure_world_hydrated(mut box_val: RhkLiveBox) -> bool needs { marro
             box_val.synced_pb_raw_count = 0u64
             box_val.clot_recipe_ids.clear()
             box_val.clot_rehydrate_pending = true
+            box_val.foreign_renew_pending = true
+            box_val.saved_this_session = false
             box_val.synced_node_active.clear()
             // A freshly hydrated world has no open host MarrowScreen; keep rs_hooks_world_load
             // separate for save-codec callers that inspect persisted screen state directly.
@@ -3232,15 +3242,15 @@ priv struct RhkCompEntry {
 }
 
 priv fn rhk_remap_meta_u32(remap: Map<u32, u32>, mut seen: Set<u32>, mid: u32) -> u32 {
-    if mid == 0u32 {
-        return 0u32
+    if mid == component.META_ID_EMPTY || mid == storage.META_ID_INVALID {
+        return mid
     }
     let _: bool = seen.insert(mid)
     remap.get_cloned(mid) ?? mid
 }
 
 priv fn rhk_remap_key(remap: Map<u32, u32>, mut seen: Set<u32>, key: resource.ResourceKey) -> resource.ResourceKey {
-    if key.bits == 0u64 || resource.key_kind_raw(key) != 0u8 {
+    if key.bits == 0u64 || resource.key_kind_raw(key) != 0u8 || resource.key_id(key) == 0u32 {
         return key
     }
     let mid: u32 = resource.key_meta_hash(key)
@@ -4096,6 +4106,7 @@ priv fn rhk_remap_state_refs(mut st: RsLiveState, remap: Map<u32, u32>, mut seen
     rhk_remap_bag(mut st.world.overflow_items, remap, mut seen)
     rhk_remap_bag(mut st.world.ext_withdrawal_shortfalls, remap, mut seen)
     rhk_remap_bag(mut st.rlh_ext_debited, remap, mut seen)
+    rhk_remap_grid(mut st.grid, remap, mut seen)
     if remap.len() == 0u64 {
         ii = 0u64
         while ii < st.phase2.monitors.len() {
@@ -4104,7 +4115,6 @@ priv fn rhk_remap_state_refs(mut st: RsLiveState, remap: Map<u32, u32>, mut seen
         }
         return
     }
-    rhk_remap_grid(mut st.grid, remap, mut seen)
     let saved_res: Vec<(resource.ResourceKey, i64)> = Vec.new<(resource.ResourceKey, i64)>()
     let vcap: u64 = st.world.storage.view.keys.len()
     ii = 0u64
@@ -4113,9 +4123,15 @@ priv fn rhk_remap_state_refs(mut st: RsLiveState, remap: Map<u32, u32>, mut seen
         if kb != 0u64 && kb != 0xFFFF_FFFF_FFFF_FFFFu64 {
             let rv: i64 = st.world.storage.view.reserved[ii]
             if rv > 0i64 {
-                let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, resource.key_from_bits(kb))
+                let ok_key: resource.ResourceKey = resource.key_from_bits(kb)
+                let nk: resource.ResourceKey = rhk_remap_key(remap, mut seen, ok_key)
                 if nk.bits != kb {
                     saved_res.push((nk, rv))
+                    // Clear the old slot's reservation before reconcile_view so an ID swap
+                    // (for example 1 <-> 2) cannot leave a phantom reservation on the old key.
+                    if !resource.StorageLedger.unreserve(mut st.world.storage.view, ok_key, rv) {
+                        st.world.storage.view.reserved[ii] = 0i64
+                    }
                 }
             }
         }
@@ -4144,32 +4160,264 @@ priv fn rhk_remap_state_refs(mut st: RsLiveState, remap: Map<u32, u32>, mut seen
             st.phase2.monitors[ii].key = nmk
             let _: bool = StorageMonitor.refresh(mut st.phase2.monitors[ii], st.world.storage)
             st.phase2.monitors[ii].dirty = true
+        } else if mk.bits != 0u64 && StorageMonitor.refresh(mut st.phase2.monitors[ii], st.world.storage) {
+            st.phase2.monitors[ii].dirty = true
         }
         ii += 1u64
     }
     rlh_sync_grid_from_storage(mut st)
 }
 
-priv fn rhk_export_host_mcp1(meta_id: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
-    let probe: [u8; 0] = []
-    let total: i64 = marrow.WorldRead.component_export(meta_id, mut probe)
-    if total <= 0i64 || total.to_u64() > marrow.CMD_COMPONENT_INTERN_MAX_BYTES {
+priv fn rhk_remap_portbus_raw_stock(
+    mut pb: RsPortBusSync,
+    remap: Map<u32, u32>,
+    mut seen: Set<u32>,
+) {
+    let n: u64 = pb.raw_stock.len()
+    if n == 0u64 {
+        return
+    }
+    let changed: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let e: RsRawWireStock = pb.raw_stock[i]
+        if e.domain == marrow.PORT_DOMAIN_ITEM {
+            let nm: u32 = rhk_remap_meta_u32(remap, mut seen, e.raw_meta)
+            let nk: u64 = rhk_remap_key_bits(remap, mut seen, e.key_bits)
+            if nm != e.raw_meta || nk != e.key_bits {
+                changed = true
+                break
+            }
+        }
+        i += 1u64
+    }
+    if !changed || remap.len() == 0u64 {
+        return
+    }
+    let old: Vec<RsRawWireStock> = std.mem.replace(mut pb.raw_stock, Vec.new<RsRawWireStock>())
+    i = 0u64
+    while i < old.len() {
+        let e: RsRawWireStock = old[i]
+        i += 1u64
+        if e.domain != marrow.PORT_DOMAIN_ITEM {
+            rpb_record_raw_stock(mut pb, resource.key_from_bits(e.key_bits), e.domain, e.raw_hash, e.raw_meta, e.amount)
+            continue
+        }
+        let nm: u32 = rhk_remap_meta_u32(remap, mut seen, e.raw_meta)
+        let nk_bits: u64 = rhk_remap_key_bits(remap, mut seen, e.key_bits)
+        let nk: resource.ResourceKey = match rpb_key_from_port_domain(e.raw_hash, nm, e.domain) {
+            .Some(k) => k,
+            .None => resource.key_from_bits(nk_bits),
+        }
+        if rpb_is_raw_wire(nk, e.raw_hash, nm) {
+            rpb_record_raw_stock(mut pb, nk, e.domain, e.raw_hash, nm, e.amount)
+        }
+    }
+}
+
+priv fn rhk_intern_blood_seeded(
+    mut tbl: component.ComponentInternTable,
+    mut reserved: Map<u32, u8>,
+    raw: [u8],
+    rc: u32,
+) -> Option<u32> {
+    if component.ComponentInternTable.lookup_id_by_bytes(tbl, raw) is .Some(existing) {
+        if existing >= component.BLOOD_META_ID_MIN && existing <= component.BLOOD_META_ID_MAX {
+            if !component.ComponentInternTable.retain_n(mut tbl, existing, rc) {
+                return .None
+            }
+            return .Some(existing)
+        }
         return .None
     }
-    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
-    if marrow.WorldRead.component_export(meta_id, mut buf.view_of_mut()) != total {
+    let cand: u32 = component.blood_meta_id_from_hash(std.hash.xxh64(raw, 0u64))
+    let probes: u64 = 0u64
+    let max_probes: u64 = reserved.len() + component.ComponentInternTable.len(tbl) + 1u64
+    while probes < max_probes && probes < component.BLOOD_META_ID_MODULUS {
+        if reserved.get_cloned(cand).is_none() && !component.ComponentInternTable.contains(tbl, cand) {
+            if !rhk_remap_insert_exact(mut tbl, cand, raw, rc) {
+                return .None
+            }
+            reserved.insert(cand, 1u8)
+            return .Some(cand)
+        }
+        cand = if cand >= component.BLOOD_META_ID_MAX { component.BLOOD_META_ID_MIN } else { cand + 1u32 }
+        probes += 1u64
+    }
+    .None
+}
+
+priv fn rhk_insert_rs_entries_rewritten(
+    mut new_tbl: component.ComponentInternTable,
+    rs_entries: [RhkCompEntry],
+    mut remap: Map<u32, u32>,
+    mut reserved: Map<u32, u8>,
+) -> bool {
+    let seen: Set<u32> = Set.new<u32>()
+    let tier: u8 = 1u8
+    while tier <= 4u8 {
+        let i: u64 = 0u64
+        while i < rs_entries.len() {
+            if rs_entries[i].tier == tier {
+                let rw_changed: bool = false
+                // Keep a single un-reencodable RS patch unchanged so one bad item cannot fail the whole world load.
+                let rw: Vec<u8> = match rhk_rewrite_component_metas(rs_entries[i].raw.view_of(), remap, mut seen, mut rw_changed) {
+                    .Some(v) => move v,
+                    .None => {
+                        rw_changed = false
+                        rhk_clone_bytes(rs_entries[i].raw.view_of())
+                    },
+                }
+                if !rw_changed {
+                    if component.ComponentInternTable.lookup_id_by_bytes(new_tbl, rw.view_of()) is .Some(existing) {
+                        if !component.ComponentInternTable.retain_n(mut new_tbl, existing, rs_entries[i].rc) {
+                            return false
+                        }
+                        if existing != rs_entries[i].id {
+                            remap.insert(rs_entries[i].id, existing)
+                        }
+                    } else if !rhk_remap_insert_exact(mut new_tbl, rs_entries[i].id, rw.view_of(), rs_entries[i].rc) {
+                        return false
+                    }
+                }
+            }
+            i += 1u64
+        }
+        // Rewritten entries get a fresh content-seeded Blood-range ID (or merge into an existing
+        // identical entry) so a previously interned Blood-range ID is never rebound to new bytes.
+        i = 0u64
+        while i < rs_entries.len() {
+            if rs_entries[i].tier == tier {
+                let rw_changed: bool = false
+                if rhk_rewrite_component_metas(rs_entries[i].raw.view_of(), remap, mut seen, mut rw_changed) is .Some(rw) {
+                    if rw_changed {
+                        let .Some(nid) = rhk_intern_blood_seeded(mut new_tbl, mut reserved, rw.view_of(), rs_entries[i].rc) else {
+                            return false
+                        }
+                        if nid != rs_entries[i].id {
+                            remap.insert(rs_entries[i].id, nid)
+                        }
+                    }
+                }
+            }
+            i += 1u64
+        }
+        tier += 1u8
+    }
+    true
+}
+
+priv fn rhk_rewrite_table_rs_metas(
+    mut components: component.ComponentInternTable,
+    mut remap: Map<u32, u32>,
+    extra_seen: Set<u32>,
+) -> bool {
+    if remap.len() == 0u64 || component.ComponentInternTable.is_empty(components) {
+        return true
+    }
+    let ids: Vec<u32> = component.ComponentInternTable.iter_ids_sorted(components)
+    let probe_seen: Set<u32> = Set.new<u32>()
+    let any_nested: bool = false
+    let i: u64 = 0u64
+    while i < ids.len() {
+        if component.ComponentInternTable.lookup_by_id(components, ids[i]) is .Some(raw) {
+            if rhk_is_rs_owned_mcp1(raw) && rhk_comp_remap_tier(raw) > 0u8 {
+                let ch: bool = false
+                if rhk_rewrite_component_metas(raw, remap, mut probe_seen, mut ch).is_some() && ch {
+                    any_nested = true
+                    break
+                }
+            }
+        }
+        i += 1u64
+    }
+    if !any_nested {
+        return true
+    }
+    let reserved: Map<u32, u8> = Map.new<u32, u8>()
+    let ex: [u32] = extra_seen.items_view()
+    i = 0u64
+    while i < ex.len() {
+        if ex[i] >= component.BLOOD_META_ID_MIN && ex[i] <= component.BLOOD_META_ID_MAX {
+            reserved.insert(ex[i], 1u8)
+        }
+        i += 1u64
+    }
+    let new_tbl: component.ComponentInternTable = component.ComponentInternTable.new_blood_range()
+    let rs_nested: Vec<RhkCompEntry> = Vec.new<RhkCompEntry>()
+    i = 0u64
+    while i < ids.len() {
+        let mid: u32 = ids[i]
+        if mid >= component.BLOOD_META_ID_MIN && mid <= component.BLOOD_META_ID_MAX {
+            reserved.insert(mid, 1u8)
+        }
+        let rc: u32 = component.ComponentInternTable.refcount(components, mid)
+        let eff_rc: u32 = if rc == 0u32 { 1u32 } else { rc }
+        if component.ComponentInternTable.lookup_owned(components, mid) is .Some((_, raw_v)) {
+            let t: u8 = if rhk_is_rs_owned_mcp1(raw_v.view_of()) { rhk_comp_remap_tier(raw_v.view_of()) } else { 0u8 }
+            if t > 0u8 {
+                rs_nested.push(RhkCompEntry { id: mid, rc: eff_rc, raw: move raw_v, tier: t })
+            } else if !rhk_remap_insert_exact(mut new_tbl, mid, raw_v.view_of(), eff_rc) {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    let next_remap: Map<u32, u32> = Map.new<u32, u32>()
+    let rkeys: [u32] = remap.keys_view()
+    i = 0u64
+    while i < rkeys.len() {
+        if remap.get_cloned(rkeys[i]) is .Some(rv) {
+            next_remap.insert(rkeys[i], rv)
+        }
+        i += 1u64
+    }
+    if !rhk_insert_rs_entries_rewritten(mut new_tbl, rs_nested.view_of(), mut next_remap, mut reserved) {
+        return false
+    }
+    components = move new_tbl
+    remap = move next_remap
+    true
+}
+
+priv fn rhk_export_host_mcp1(meta_id: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == storage.META_ID_INVALID {
+        return .None
+    }
+    // Use component_read (hash 0) so server-side saves preserve exact canonical MCP1 bytes
+    // (including container_loot seeds) and work without a host-query stub; non-server hooks
+    // still redact loot seeds inside the runtime.
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.WorldRead.component_read(meta_id, 0u64, mut probe)
+    if total <= 0i64 {
+        return .None
+    }
+    let need: u64 = total.to_u64()
+    if need < component.PATCH_HEADER_BYTES || need > marrow.COMPONENT_MAX_PATCH_BYTES {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(need, 0u8)
+    if marrow.WorldRead.component_read(meta_id, 0u64, mut buf.view_of_mut()) != total {
+        return .None
+    }
+    if component.is_empty_canonical_patch(buf.view_of()) || !component.is_valid_canonical_patch(buf.view_of()) {
         return .None
     }
     .Some(move buf)
 }
 
-/// Copies the host's component bytes of every stored item with a session `meta_id` (enchanted,
-/// named or damaged items, and items of other mods) into `st.components` for the length of one
-/// save. Returns the added IDs.
-priv fn rhk_attach_session_components(mut st: RsLiveState) -> Vec<u32> needs { marrow.WorldRead } {
+/// Copies the host's component bytes of every stored item whose `meta_id` is not already in
+/// `st.components` (enchanted, named, or damaged vanilla items, and items of other mods) into
+/// `st.components` for the length of one save. Returns the added IDs.
+priv fn rhk_attach_session_components(
+    mut st: RsLiveState,
+    mut portbus: RsPortBusSync,
+    mut missing: Vec<u32>,
+) -> Vec<u32> needs { marrow.WorldRead } {
     let none: Map<u32, u32> = Map.new<u32, u32>()
     let seen: Set<u32> = Set.new<u32>()
     rhk_remap_state_refs(mut st, none, mut seen)
+    rhk_remap_portbus_raw_stock(mut portbus, none, mut seen)
     // Components of our own can name further items (patterns, configuration cards).
     let own: Vec<u32> = component.ComponentInternTable.iter_ids_sorted(st.components)
     let oi: u64 = 0u64
@@ -4180,29 +4428,110 @@ priv fn rhk_attach_session_components(mut st: RsLiveState) -> Vec<u32> needs { m
         }
         oi += 1u64
     }
+    let raw_ids: [u32] = seen.items_view()
+    let ids: Vec<u32> = Vec.with_capacity<u32>(raw_ids.len())
+    let si: u64 = 0u64
+    while si < raw_ids.len() {
+        ids.push(raw_ids[si])
+        si += 1u64
+    }
+    if ids.len() > 1u64 {
+        std.slice.sort_u32(mut ids.view_of_mut())
+    }
     let added: Vec<u32> = Vec.new<u32>()
     let same: Map<u32, u32> = Map.new<u32, u32>()
-    let ids: [u32] = seen.items_view()
     let i: u64 = 0u64
     while i < ids.len() {
         let mid: u32 = ids[i]
         i += 1u64
-        if mid >= component.BLOOD_META_ID_MIN || component.ComponentInternTable.contains(st.components, mid) {
+        if mid == component.META_ID_EMPTY
+            || mid == storage.META_ID_INVALID
+            || component.ComponentInternTable.contains(st.components, mid)
+        {
             continue
         }
-        let .Some(raw) = rhk_export_host_mcp1(mid) else { continue }
+        let .Some(raw) = rhk_export_host_mcp1(mid) else {
+            missing.push(mid)
+            continue
+        }
         if component.ComponentInternTable.insert_with_id(mut st.components, mid, raw.view_of()) {
             added.push(mid)
         } else if component.ComponentInternTable.lookup_id_by_bytes(st.components, raw.view_of()) is .Some(own_id) {
-            same.insert(mid, own_id)
+            if own_id != component.META_ID_EMPTY && own_id != storage.META_ID_INVALID && own_id != mid {
+                same.insert(mid, own_id)
+            }
         }
     }
     if same.len() > 0u64 {
         // The host lists one patch under two IDs; the save keeps the one the table already has.
+        let _: bool = rhk_rewrite_table_rs_metas(mut st.components, mut same, seen)
         let again: Set<u32> = Set.new<u32>()
         rhk_remap_state_refs(mut st, same, mut again)
+        rhk_remap_portbus_raw_stock(mut portbus, same, mut again)
     }
     added
+}
+
+/// Recovers missing `meta_id` patches from the world blob already written earlier in the same live
+/// session (for example during `HOOK_SHUTDOWN` after the host clears its query handler and intern
+/// table). Callers must only invoke this when `saved_this_session` is `true` so IDs match.
+priv fn rhk_backfill_saved_components(
+    mut components: component.ComponentInternTable,
+    missing: [u32],
+    mut added: Vec<u32>,
+) needs { marrow.Save } {
+    if missing.len() == 0u64 {
+        return
+    }
+    let total: i64 = rhk_world_blob_probe()
+    let max_u64: u64 = RS_LIVE_SAVE_DEFAULT_MAX_BYTES.to_u64()
+    if total <= 0i64 || total.to_u64() > max_u64 {
+        return
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    if marrow.Save.load_blob(rhk_world_blob_key(), mut buf.view_of_mut()) != total {
+        return
+    }
+    let env_res: Result<save.WorldSaveEnvelope, save.SaveError> =
+        try save.decode_world_save_envelope(buf.view_of(), RS_MOD_ID, max_u64)
+    let .Ok(env) = env_res else {
+        return
+    }
+    if env.schema_version != RS_MTLV_ENVELOPE_VERSION {
+        return
+    }
+    let .Some(r_init) = save.SaveReader.open(env.payload.view_of()) else {
+        return
+    }
+    let r: save.SaveReader = r_init
+    let prev_tbl: component.ComponentInternTable = component.ComponentInternTable.new_blood_range()
+    loop {
+        let .Some(f) = save.SaveReader.next_field(mut r) else { break }
+        if f.tag == RS_MTLV_TAG_COMPONENTS {
+            let .Some(cr) = save.SaveReader.read_nested(r, f) else {
+                return
+            }
+            let dec: Result<(), save.SaveError> = try rrs_decode_components_mtlv(cr, mut prev_tbl)
+            if dec is .Err(_) {
+                return
+            }
+        } else {
+            save.SaveReader.skip_field(mut r, f)
+        }
+    }
+    let i: u64 = 0u64
+    while i < missing.len() {
+        let mid: u32 = missing[i]
+        i += 1u64
+        if component.ComponentInternTable.contains(components, mid) {
+            continue
+        }
+        if component.ComponentInternTable.lookup_by_id(prev_tbl, mid) is .Some(raw) {
+            if component.ComponentInternTable.insert_with_id(mut components, mid, raw) {
+                added.push(mid)
+            }
+        }
+    }
 }
 
 priv fn rhk_detach_session_components(mut components: component.ComponentInternTable, ids: [u32]) {
@@ -4214,60 +4543,152 @@ priv fn rhk_detach_session_components(mut components: component.ComponentInternT
 }
 
 /// Gives loaded items whose components are not our own a `meta_id` that is valid in this session.
-/// The saved one was handed out by the host for the closed session and names some other item now.
+/// The saved one was handed out by the host for the closed session and may name another item now.
 /// The host keeps one ID per component patch, so its own answer comes first: two mods holding the
-/// same enchanted tool must not each bring an ID. Without an answer the item gets one of ours.
-priv fn rhk_renew_foreign_component_ids(mut st: RsLiveState) needs { marrow.WorldWrite } {
+/// same enchanted tool must not each bring an ID. Without an answer the item gets a content-seeded
+/// Blood-range ID and is mirrored to the host. Rewrites nested RS-owned components (patterns,
+/// configuration cards, portable grids, dismantled blocks) and drops renewed session entries from
+/// `st.components` in O(1) per entry without mutating `st` on failure.
+priv fn rhk_renew_foreign_component_ids(
+    mut st: RsLiveState,
+    mut portbus: RsPortBusSync,
+) -> bool needs { marrow.WorldWrite } {
+    if component.ComponentInternTable.is_empty(st.components) {
+        return true
+    }
     let ids: Vec<u32> = component.ComponentInternTable.iter_ids_sorted(st.components)
-    // Our own components can name such an item too (patterns, configuration cards); those entries
-    // stay in the table beside the renewed one.
-    let none: Map<u32, u32> = Map.new<u32, u32>()
-    let nested: Set<u32> = Set.new<u32>()
+    let rs_entries: Vec<RhkCompEntry> = Vec.new<RhkCompEntry>()
+    let foreign: Vec<RhkCompEntry> = Vec.new<RhkCompEntry>()
+    let rs_ids: Set<u32> = Set.new<u32>()
     let reserved: Map<u32, u8> = Map.new<u32, u8>()
-    let next_blood: u32 = component.BLOOD_META_ID_MIN
     let i: u64 = 0u64
     while i < ids.len() {
-        if ids[i] >= component.BLOOD_META_ID_MIN {
-            reserved.insert(ids[i], 1u8)
+        let mid: u32 = ids[i]
+        if mid >= component.BLOOD_META_ID_MIN && mid <= component.BLOOD_META_ID_MAX {
+            reserved.insert(mid, 1u8)
         }
-        if component.ComponentInternTable.lookup_owned(st.components, ids[i]) is .Some((_, raw)) {
-            let ignored: bool = false
-            let _: Option<Vec<u8>> = rhk_rewrite_component_metas(raw.view_of(), none, mut nested, mut ignored)
+        let rc: u32 = component.ComponentInternTable.refcount(st.components, mid)
+        let eff_rc: u32 = if rc == 0u32 { 1u32 } else { rc }
+        if component.ComponentInternTable.lookup_owned(st.components, mid) is .Some((_, raw_v)) {
+            let is_rs: bool = rhk_is_rs_owned_mcp1(raw_v.view_of())
+            let t: u8 = if is_rs { rhk_comp_remap_tier(raw_v.view_of()) } else { 0u8 }
+            let entry: RhkCompEntry = RhkCompEntry { id: mid, rc: eff_rc, raw: move raw_v, tier: t }
+            if is_rs {
+                let _: bool = rs_ids.insert(mid)
+                rs_entries.push(move entry)
+            } else {
+                foreign.push(move entry)
+            }
         }
         i += 1u64
     }
-    let moved: Map<u32, u32> = Map.new<u32, u32>()
+    if foreign.len() == 0u64 {
+        return true
+    }
+    // Reserve every Blood-range ID referenced anywhere in state so fallback IDs cannot collide
+    // with an un-tabled foreign Blood-range ID.
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let ref_seen: Set<u32> = Set.new<u32>()
+    rhk_remap_state_refs(mut st, none, mut ref_seen)
+    rhk_remap_portbus_raw_stock(mut portbus, none, mut ref_seen)
     i = 0u64
-    while i < ids.len() {
-        let mid: u32 = ids[i]
+    while i < rs_entries.len() {
+        if rs_entries[i].tier > 0u8 {
+            let ignored: bool = false
+            let _: Option<Vec<u8>> = rhk_rewrite_component_metas(rs_entries[i].raw.view_of(), none, mut ref_seen, mut ignored)
+        }
         i += 1u64
-        let .Some((_, raw)) = component.ComponentInternTable.lookup_owned(st.components, mid) else { continue }
-        if rhk_is_rs_owned_mcp1(raw.view_of()) {
-            continue
+    }
+    let ref_ids: [u32] = ref_seen.items_view()
+    i = 0u64
+    while i < ref_ids.len() {
+        if ref_ids[i] >= component.BLOOD_META_ID_MIN && ref_ids[i] <= component.BLOOD_META_ID_MAX {
+            reserved.insert(ref_ids[i], 1u8)
         }
-        let host_id: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, raw.view_of())
-        let has_host: bool = host_id != component.META_ID_EMPTY && host_id != 0xFFFF_FFFFu32
-        if (has_host && host_id == mid) || (!has_host && mid >= component.BLOOD_META_ID_MIN) {
-            continue
+        i += 1u64
+    }
+    // Query the host for every foreign patch first so any Blood-range host answer is reserved
+    // before allocating fallback Blood-range IDs.
+    let host_ids: Vec<u32> = Vec.with_capacity<u32>(foreign.len())
+    i = 0u64
+    while i < foreign.len() {
+        let hid: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, foreign[i].raw.view_of())
+        let usable: bool = hid != component.META_ID_EMPTY
+            && hid != storage.META_ID_INVALID
+            && !rs_ids.contains(hid)
+        if usable {
+            if hid >= component.BLOOD_META_ID_MIN && hid <= component.BLOOD_META_ID_MAX {
+                reserved.insert(hid, 1u8)
+            }
+            host_ids.push(hid)
+        } else {
+            host_ids.push(storage.META_ID_INVALID)
         }
-        if !nested.contains(mid) {
-            let rc: u32 = component.ComponentInternTable.refcount(st.components, mid)
-            let k: u32 = 0u32
-            while k < rc && component.ComponentInternTable.contains(st.components, mid) {
-                let _: bool = component.ComponentInternTable.release(mut st.components, mid)
-                k += 1u32
+        i += 1u64
+    }
+    let new_tbl: component.ComponentInternTable = component.ComponentInternTable.new_blood_range()
+    let moved: Map<u32, u32> = Map.new<u32, u32>()
+    let to_mirror: Vec<u32> = Vec.new<u32>()
+    i = 0u64
+    while i < rs_entries.len() {
+        if rs_entries[i].tier == 0u8 {
+            if !rhk_remap_insert_exact(mut new_tbl, rs_entries[i].id, rs_entries[i].raw.view_of(), rs_entries[i].rc) {
+                return false
             }
         }
-        if has_host {
-            moved.insert(mid, host_id)
-        } else if rhk_remap_intern_blood(mut st.components, mut reserved, mut next_blood, raw.view_of(), 1u32) is .Some(own_id) {
+        i += 1u64
+    }
+    i = 0u64
+    while i < foreign.len() {
+        let mid: u32 = foreign[i].id
+        let hid: u32 = host_ids[i]
+        if hid != storage.META_ID_INVALID {
+            if hid != mid {
+                moved.insert(mid, hid)
+            }
+        } else if mid >= component.BLOOD_META_ID_MIN && mid <= component.BLOOD_META_ID_MAX {
+            if !rhk_remap_insert_exact(mut new_tbl, mid, foreign[i].raw.view_of(), foreign[i].rc) {
+                return false
+            }
+            to_mirror.push(mid)
+        } else {
+            let .Some(own_id) = rhk_intern_blood_seeded(mut new_tbl, mut reserved, foreign[i].raw.view_of(), 1u32) else {
+                return false
+            }
             moved.insert(mid, own_id)
+            to_mirror.push(own_id)
         }
+        i += 1u64
+    }
+    if !rhk_insert_rs_entries_rewritten(mut new_tbl, rs_entries.view_of(), mut moved, mut reserved) {
+        return false
+    }
+    st.components = move new_tbl
+    i = 0u64
+    while i < to_mirror.len() {
+        let _: bool = rhk_mirror_component_to_host(st.components, to_mirror[i])
+        i += 1u64
     }
     if moved.len() > 0u64 {
         let seen: Set<u32> = Set.new<u32>()
         rhk_remap_state_refs(mut st, moved, mut seen)
+        rhk_remap_portbus_raw_stock(mut portbus, moved, mut seen)
     }
+    true
+}
+
+priv fn rhk_flush_foreign_renew(mut box_val: RhkLiveBox) -> bool needs { marrow.WorldWrite } {
+    if !box_val.foreign_renew_pending {
+        return true
+    }
+    if !rhk_renew_foreign_component_ids(mut box_val.state, mut box_val.portbus) {
+        return false
+    }
+    box_val.foreign_renew_pending = false
+    let (sf_len, sf_hash): (u64, u64) = rhk_sf_digest(box_val.state.world.ext_withdrawal_shortfalls.view_of())
+    box_val.saved_sf_len = sf_len
+    box_val.saved_sf_hash = sf_hash
+    true
 }
 
 priv fn rhk_mirror_component_to_host(
@@ -8175,7 +8596,9 @@ priv fn rhk_on_shutdown_body(mut box_val: RhkLiveBox) needs { marrow.Gpu, marrow
             if rhk_refund_uncommitted_session_slots(mut box_val, true) {
                 box_val.dirty = true
             }
-            if rhk_flush_pending_drops(mut box_val.state) || box_val.state.rlh_pending_drops.len() > 0u64 {
+            let drops_changed: bool = rhk_flush_pending_drops(mut box_val.state)
+            let has_pending_drops: bool = box_val.state.rlh_pending_drops.len() > 0u64
+            if drops_changed {
                 box_val.dirty = true
             }
             if rhk_rescue_all_registered_ports(mut box_val.state.world, mut box_val.portbus) {
@@ -8185,17 +8608,35 @@ priv fn rhk_on_shutdown_body(mut box_val: RhkLiveBox) needs { marrow.Gpu, marrow
                 box_val.dirty = true
             }
             let _: u32 = rs_unregister_all_portbus_endpoints(mut box_val.portbus)
-            if box_val.dirty {
-                let wrote_world: bool = false
-                let _: bool = rhk_save_world_blob_tracked(
-                    mut box_val.state,
-                    mut box_val.has_absorbed_rssf,
-                    mut box_val.absorbed_rssf,
-                    box_val.clot_recipe_ids.view_of(),
-                    box_val.portbus,
-                    true,
-                    mut wrote_world,
-                )
+            let real_dirty: bool = box_val.dirty
+            if real_dirty || has_pending_drops {
+                let missing_ids: Vec<u32> = Vec.new<u32>()
+                let session_ids: Vec<u32> =
+                    rhk_attach_session_components(mut box_val.state, mut box_val.portbus, mut missing_ids)
+                // HostCoreRuntime clears hostQueryHandler and component interns before HOOK_SHUTDOWN.
+                // Never overwrite a clean already-saved blob when exports are missing; if a real
+                // shutdown mutation occurred, backfill missing patches from this session's save.
+                let skip_clean_overwrite: bool =
+                    !real_dirty && missing_ids.len() > 0u64 && rhk_world_blob_probe() > 0i64
+                if !skip_clean_overwrite && missing_ids.len() > 0u64 && box_val.saved_this_session {
+                    rhk_backfill_saved_components(mut box_val.state.components, missing_ids.view_of(), mut session_ids)
+                }
+                defer rhk_detach_session_components(mut box_val.state.components, session_ids.view_of())
+                if !skip_clean_overwrite {
+                    let wrote_world: bool = false
+                    let _: bool = rhk_save_world_blob_tracked(
+                        mut box_val.state,
+                        mut box_val.has_absorbed_rssf,
+                        mut box_val.absorbed_rssf,
+                        box_val.clot_recipe_ids.view_of(),
+                        box_val.portbus,
+                        true,
+                        mut wrote_world,
+                    )
+                    if wrote_world {
+                        box_val.saved_this_session = true
+                    }
+                }
             }
         } else {
             let _: u32 = rs_unregister_all_portbus_endpoints(mut box_val.portbus)
@@ -8789,7 +9230,7 @@ priv fn rhk_on_server_tick_body(
     mut box_val: RhkLiveBox,
     host_tick: u64,
 ) -> u64 needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
-    if !rhk_ensure_world_hydrated_data(mut box_val) || !box_val.has_world {
+    if !rhk_ensure_world_hydrated_data(mut box_val) || !box_val.has_world || !rhk_flush_foreign_renew(mut box_val) {
         return host_tick
     }
     let _: bool = rhk_flush_pending_srv_inv_sync(mut box_val)
@@ -11206,7 +11647,7 @@ priv fn rhk_on_net_c2s_body(
     mut xfer_buf: [u8; 64],
     mut ghost_buf: [u8; 64],
 ) -> u32 needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
-    if !rhk_ensure_world_hydrated_data(mut box_val) || !box_val.has_world {
+    if !rhk_ensure_world_hydrated_data(mut box_val) || !box_val.has_world || !rhk_flush_foreign_renew(mut box_val) {
         return 0u32
     }
     let _: bool = rhk_flush_pending_srv_inv_sync(mut box_val)
@@ -11475,7 +11916,7 @@ priv fn rhk_on_block_place_body(
     block_hash: u64,
     face: u8,
 ) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
-    if !rhk_ensure_world_hydrated(mut box_val) {
+    if !rhk_ensure_world_hydrated(mut box_val) || !rhk_flush_foreign_renew(mut box_val) {
         return false
     }
     let placed_base_id: u32 = match rs_block_from_hash(block_hash) {
@@ -11648,7 +12089,7 @@ priv fn rhk_on_block_break_body(
     y: i32,
     z: i32,
 ) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
-    if !rhk_ensure_world_hydrated(mut box_val) {
+    if !rhk_ensure_world_hydrated(mut box_val) || !rhk_flush_foreign_renew(mut box_val) {
         return false
     }
     if box_val.pending_srv_inv_sync.is_some()
@@ -12068,7 +12509,7 @@ priv fn rhk_on_block_interact_body(
     py: f64,
     pz: f64,
 ) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
-    if !rhk_ensure_world_hydrated(mut box_val) {
+    if !rhk_ensure_world_hydrated(mut box_val) || !rhk_flush_foreign_renew(mut box_val) {
         return false
     }
     if block_hash != 0u64
@@ -12223,7 +12664,10 @@ pub fn on_world_load() -> bool needs {
         return false
     }
     marrow.Save.cfg_set(RS_CFG_ACTIVE_SCREEN, "0")
-    rhk_renew_foreign_component_ids(mut next_state)
+    if !rhk_renew_foreign_component_ids(mut next_state, mut next_portbus) {
+        let _: u64 = rhk_replace_live_box(RsLiveState.new(), false, false, RhkWorldStatus.Failed, true)
+        return false
+    }
     let (sf_len, sf_hash): (u64, u64) = rhk_sf_digest(next_state.world.ext_withdrawal_shortfalls.view_of())
     let _gen: u64 = rhk_replace_live_box(move next_state, true, needs_rssf_clear, RhkWorldStatus.Loaded, true)
     match rhk_try_claim_box() {
@@ -12329,6 +12773,9 @@ priv fn rhk_on_world_save_body(
     } else if box_val.has_world && box_val.clot_rehydrate_pending {
         rhk_ensure_clot_data_loaded(mut box_val)
     }
+    if box_val.has_world && !rhk_flush_foreign_renew(mut box_val) {
+        return false
+    }
     let _: bool = rhk_flush_pending_srv_inv_sync(mut box_val)
     if box_val.pending_slot_writes.len() > 0u64 {
         // Settle undrained slot writes into dropped/queued items (persisted via rlh_pending_drops)
@@ -12361,7 +12808,9 @@ priv fn rhk_on_world_save_body(
         }
     }
     let wrote_world: bool = false
-    let session_ids: Vec<u32> = rhk_attach_session_components(mut box_val.state)
+    let missing_ids: Vec<u32> = Vec.new<u32>()
+    let session_ids: Vec<u32> =
+        rhk_attach_session_components(mut box_val.state, mut box_val.portbus, mut missing_ids)
     defer rhk_detach_session_components(mut box_val.state.components, session_ids.view_of())
     let ok: bool = rhk_save_world_blob_tracked(
         mut box_val.state,
@@ -12378,6 +12827,9 @@ priv fn rhk_on_world_save_body(
         box_val.has_world = true
         box_val.world_status = RhkWorldStatus.Loaded
         box_val.dirty = !ok
+        if wrote_world {
+            box_val.saved_this_session = true
+        }
         box_val.saved_sf_len = new_sf_len
         box_val.saved_sf_hash = new_sf_hash
         marrow.Save.mark_dirty()
@@ -12434,7 +12886,7 @@ priv fn rhk_on_item_action_live_body(
     live: marrow.EventContext,
     wrench_hash: u64,
 ) -> u16 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
-    if !rhk_ensure_world_hydrated_data(mut box_val) {
+    if !rhk_ensure_world_hydrated_data(mut box_val) || !rhk_flush_foreign_renew(mut box_val) {
         return RS_ACTION_RES_PASS
     }
     let prev_local_pid: u64 = box_val.state.local_session_player_id
@@ -12667,7 +13119,7 @@ priv fn rhk_on_item_action_staged_body(
     used: u64,
     wrench_hash: u64,
 ) -> u16 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
-    if !rhk_ensure_world_hydrated_data(mut box_val) {
+    if !rhk_ensure_world_hydrated_data(mut box_val) || !rhk_flush_foreign_renew(mut box_val) {
         return RS_ACTION_RES_PASS
     }
     let staged_hash: u64 = wire.get_u64_le(frame, wire.HF_COMBAT_LOOT_HASH)

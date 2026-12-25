@@ -1824,6 +1824,8 @@ test "rs_live_hooks_crafter_6mode_acm_clicks_portable_refcount_and_color_masks" 
             clot_recipe_ids: Vec.new<u32>()
             tags_loaded: false
             clot_rehydrate_pending: false
+            foreign_renew_pending: false
+            saved_this_session: false
             vcat_loaded: false
             vanilla_recipes_loaded: false
             vanilla_tags_loaded: false
@@ -2040,6 +2042,8 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         clot_recipe_ids: Vec.new<u32>()
         tags_loaded: false
         clot_rehydrate_pending: false
+        foreign_renew_pending: false
+        saved_this_session: false
         vcat_loaded: false
         vanilla_recipes_loaded: false
         vanilla_tags_loaded: false
@@ -9228,5 +9232,638 @@ test "rs_foreign_components_follow_their_item_across_a_reload" {
         }
         assert found_a && found_b
         on_shutdown()
+    }
+}
+
+priv layer RlhTestNoMergeWorldWrite(): marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn component_merge(_base_meta_id: u32, _overlay_mcp1: [u8]) -> u32 {
+        storage.META_ID_INVALID
+    }
+    ..
+}
+
+priv fn rlh_t_read_save_blob(key: u64) -> Option<Vec<u8>> needs { marrow.Save } {
+    let probe: [u8; 0] = []
+    let n: i64 = marrow.Save.load_blob(key, mut probe)
+    if n <= 0i64 {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(n.to_u64(), 0u8)
+    if marrow.Save.load_blob(key, mut buf.view_of_mut()) != n {
+        return .None
+    }
+    .Some(move buf)
+}
+
+priv fn rlh_t_copy_world_save(
+    src: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dst: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+) -> bool {
+    let world_opt: Option<Vec<u8>> = .None
+    let held_opt: Option<Vec<u8>> = .None
+    provide { marrow.SimHost(src) } {
+        world_opt = rlh_t_read_save_blob(rhk_world_blob_key())
+        held_opt = rlh_t_read_save_blob(RS_SAVE_KEY_HANDHELD)
+    }
+    let .Some(world_bytes) = world_opt else {
+        return false
+    }
+    let ok: bool = false
+    provide { marrow.SimHost(dst) } {
+        ok = marrow.Save.save_blob(rhk_world_blob_key(), world_bytes.view_of())
+        if ok {
+            if held_opt is .Some(hb) {
+                ok = marrow.Save.save_blob(RS_SAVE_KEY_HANDHELD, hb.view_of())
+            }
+        }
+    }
+    ok
+}
+
+priv fn rlh_t_has_jvm_component(tbl: component.ComponentInternTable) -> bool {
+    let ids: Vec<u32> = component.ComponentInternTable.iter_ids_sorted(tbl)
+    ids.len() > 0u64 && ids[0u64] < component.BLOOD_META_ID_MIN
+}
+
+test "rs_foreign_components_true_swap_nested_portbus_and_reservations" {
+    let sim1: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim1)
+    let sim2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim2)
+    let sim3: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim3)
+
+    let raw_a: Vec<u8> = rlh_t_damage_patch(1234i32)
+    let raw_b: Vec<u8> = rlh_t_damage_patch(99i32)
+    let tool: content.CanonicalKey = rs_canonical_vanilla_key("diamond_pickaxe")
+    let raw_tool_hash: u64 = tool.id_hash
+    let mid_a: u32 = 0u32
+    let mid_b: u32 = 0u32
+    let orig_pat_mid: u32 = 0u32
+    let orig_cc_mid: u32 = 0u32
+
+    provide { marrow.SimHost(sim1) } {
+        mid_a = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        mid_b = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+        assert mid_a != 0u32 && mid_b != 0u32 && mid_a != mid_b
+        assert mid_a < component.BLOOD_META_ID_MIN && mid_b < component.BLOOD_META_ID_MIN
+        on_init()
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+        assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_CRAFTER, 0u8)
+        assert rs_hooks_world_save(seed)
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let key_a: resource.ResourceKey = rs_canonical_to_resource_key(tool, mid_a)
+                let key_b: resource.ResourceKey = rs_canonical_to_resource_key(tool, mid_b)
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, key_a, 1i64, false) == 1i64
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, key_b, 2i64, false) == 2i64
+
+                // Nested pattern and configuration card referencing foreign mid_a.
+                let pat_spec: RsPatternSpec = RsPatternSpec {
+                    tab: RsPatternTab.Crafting
+                    fuzzy: false
+                    recipe_id: 0u32
+                    inputs: [RsPatternEntry.resource(0u8, tool, mid_a, 1i64)]
+                    outputs: [RsPatternEntry.resource(0u8, rs_canonical_item_key(RS_QUARTZ_ENRICHED_IRON), 0u32, 1i64)]
+                    byproducts: []
+                }
+                let .Some(pat_raw) = rs_encode_pattern_mcp1(pat_spec) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let .Some(pm) = component.ComponentInternTable.intern_canonical(mut bv.state.components, pat_raw.view_of()) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                orig_pat_mid = pm
+                let .Some(cnid) = rs_find_node_at(bv.state.world.nodes, 0i32, 1i32, 64i32, 0i32) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                assert rs_set_crafter_pattern_with_meta(mut bv.state, cnid, 0u64, .Some(77u32), pm)
+
+                let cfg: RsDeviceConfig = RsDeviceConfig.default_for(RsNodeKind.Importer)
+                cfg.filters[0u64] = key_a
+                cfg.filter_count = 1u8
+                let .Some(card) = ConfigurationCard.from_config(cfg) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let .Some(cc_raw) = rs_encode_config_card_mcp1(card) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let .Some(ccm) = component.ComponentInternTable.intern_canonical(mut bv.state.components, cc_raw.view_of()) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                orig_cc_mid = ccm
+                let cc_key: resource.ResourceKey = rs_canonical_to_resource_key(rs_canonical_item_key(RS_CONFIGURATION_CARD), ccm)
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, cc_key, 1i64, false) == 1i64
+                bv.state.handheld.config_card = card
+
+                // StorageMonitor and PortBus raw_stock tracking mid_a.
+                let mon: StorageMonitor = StorageMonitor.new(key_a, false)
+                let _: bool = StorageMonitor.refresh(mut mon, bv.state.world.storage)
+                bv.state.phase2.monitors.push(mon)
+                rpb_record_raw_stock(mut bv.portbus, key_a, marrow.PORT_DOMAIN_ITEM, raw_tool_hash, mid_a, 1i64)
+                rpb_record_raw_stock(mut bv.portbus, key_b, marrow.PORT_DOMAIN_ITEM, raw_tool_hash, mid_b, 2i64)
+
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        assert on_world_save()
+        // Temporary session entries must be detached after save.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !rlh_t_has_jvm_component(bv.state.components)
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        reset_rs_live_state()
+    }
+
+    // Fresh SimHost resets the JVM meta_id cursor to 1, forcing an exact mid_a <-> mid_b swap.
+    assert rlh_t_copy_world_save(sim1, sim2)
+    let new_mid_a: u32 = 0u32
+    let new_mid_b: u32 = 0u32
+    provide { marrow.SimHost(sim2) } {
+        new_mid_b = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+        new_mid_a = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        assert new_mid_b == mid_a && new_mid_a == mid_b
+        on_init()
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !rlh_t_has_jvm_component(bv.state.components)
+                let key_a2: resource.ResourceKey = rs_canonical_to_resource_key(tool, new_mid_a)
+                let key_b2: resource.ResourceKey = rs_canonical_to_resource_key(tool, new_mid_b)
+                assert storage.StorageNetwork.get(bv.state.world.storage, key_a2) == 1i64
+                assert storage.StorageNetwork.get(bv.state.world.storage, key_b2) == 2i64
+
+                // Pattern was rewritten to a fresh Blood-range ID referencing new_mid_a.
+                let .Some(cnid) = rs_find_node_at(bv.state.world.nodes, 0i32, 1i32, 64i32, 0i32) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let c_pi: u64 = bv.state.world.nodes.payload_idx[cnid.to_u64()].to_u64()
+                let pm2: u32 = bv.state.crafter_pattern_metas[c_pi][0u64]
+                assert pm2 != orig_pat_mid && pm2 >= component.BLOOD_META_ID_MIN && pm2 <= component.BLOOD_META_ID_MAX
+                let .Some((_, pm2_raw)) = component.ComponentInternTable.lookup_owned(bv.state.components, pm2) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let .Some(spec2) = rs_decode_pattern_mcp1(pm2_raw.view_of()) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                assert spec2.inputs.len() == 1u64 && spec2.inputs[0u64].meta_id == new_mid_a
+
+                // Handheld and stored configuration card both follow new_mid_a.
+                assert bv.state.handheld.config_card.snapshot.filters[0u64].bits == key_a2.bits
+                let .Some(exp_cc_raw) = rs_encode_config_card_mcp1(bv.state.handheld.config_card) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let .Some(ccm2) = component.ComponentInternTable.lookup_id_by_bytes(bv.state.components, exp_cc_raw.view_of()) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                assert ccm2 != orig_cc_mid
+                let cc_key2: resource.ResourceKey = rs_canonical_to_resource_key(rs_canonical_item_key(RS_CONFIGURATION_CARD), ccm2)
+                assert storage.StorageNetwork.get(bv.state.world.storage, cc_key2) == 1i64
+
+                // StorageMonitor and PortBus raw_stock swapped cleanly and still round-trip.
+                assert bv.state.phase2.monitors.len() == 1u64
+                assert bv.state.phase2.monitors[0u64].key.bits == key_a2.bits
+                assert rpb_raw_stock_of(bv.portbus, key_a2.bits, marrow.PORT_DOMAIN_ITEM, raw_tool_hash, new_mid_a) == 1i64
+                assert rpb_raw_stock_of(bv.portbus, key_b2.bits, marrow.PORT_DOMAIN_ITEM, raw_tool_hash, new_mid_b) == 2i64
+                let pb_enc: Result<Vec<u8>, save.SaveError> = try rs_encode_portbus_raw_stock(bv.portbus)
+                let .Ok(pb_bytes) = pb_enc else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let pb_chk: RsPortBusSync = RsPortBusSync.new()
+                let pb_dec: Result<u32, save.SaveError> = try rs_decode_portbus_raw_stock(pb_bytes.view_of(), mut pb_chk)
+                assert pb_dec is .Ok(2u32)
+
+                // Insert one more raw_b (which holds the old mid_a slot) and re-save.
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, key_b2, 1i64, false) == 1i64
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        assert on_world_save()
+        reset_rs_live_state()
+    }
+
+    // Reload into sim3 with the SAME IDs as sim2 (host_id == mid): no transmutation, no leaked JVM IDs.
+    assert rlh_t_copy_world_save(sim2, sim3)
+    provide { marrow.SimHost(sim3) } {
+        let m3_b: u32 = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+        let m3_a: u32 = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        assert m3_b == new_mid_b && m3_a == new_mid_a
+        on_init()
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !rlh_t_has_jvm_component(bv.state.components)
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, m3_a)) == 1i64
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, m3_b)) == 3i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        on_shutdown()
+    }
+
+    // Direct reservation swap check: 1 <-> 2 must not leave a phantom reservation on key 1.
+    let rst: RsLiveState = RsLiveState.new()
+    assert rs_handle_block_place(mut rst, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+    let rk1: resource.ResourceKey = rs_canonical_to_resource_key(tool, 1u32)
+    let rk2: resource.ResourceKey = rs_canonical_to_resource_key(tool, 2u32)
+    assert storage.StorageNetwork.insert(mut rst.world.storage, rk1, 2i64, false) == 2i64
+    assert storage.StorageNetwork.insert(mut rst.world.storage, rk2, 3i64, false) == 3i64
+    assert storage.StorageNetwork.reserve(mut rst.world.storage, rk1, 2i64)
+    let swap: Map<u32, u32> = Map.new<u32, u32>()
+    swap.insert(1u32, 2u32)
+    swap.insert(2u32, 1u32)
+    let rseen: Set<u32> = Set.new<u32>()
+    rhk_remap_state_refs(mut rst, swap, mut rseen)
+    assert storage.StorageNetwork.get(rst.world.storage, rk1) == 3i64
+    assert storage.StorageNetwork.get(rst.world.storage, rk2) == 2i64
+    assert resource.StorageLedger.reserved_of(rst.world.storage.view, rk1) == 0i64
+    assert resource.StorageLedger.reserved_of(rst.world.storage.view, rk2) == 2i64
+    assert resource.StorageLedger.reserved_total(rst.world.storage.view) == 2i64
+}
+
+test "rs_foreign_components_hardening_rc_shutdown_large_and_fallback" {
+    let tool: content.CanonicalKey = rs_canonical_vanilla_key("diamond_pickaxe")
+    let raw_a: Vec<u8> = rlh_t_damage_patch(42i32)
+    let raw_other_mod: Vec<u8> = rlh_t_damage_patch(777i32)
+    let big_patch: component.ComponentPatch = component.ComponentPatch.new()
+    let big_payload: Vec<u8> = Vec.filled<u8>(70_000u64, 0x5Au8)
+    component.ComponentPatch.set_key(mut big_patch, component.KEY_CUSTOM_DATA, big_payload.view_of())
+    let .Some(raw_big) = component.encode_patch_checked(big_patch) else { assert false; return }
+    assert raw_big.len() > marrow.CMD_COMPONENT_INTERN_MAX_BYTES
+
+    // 1. META_ID_INVALID is never recorded, remapped, or exported.
+    let inv_map: Map<u32, u32> = Map.new<u32, u32>()
+    inv_map.insert(storage.META_ID_INVALID, 9u32)
+    let inv_seen: Set<u32> = Set.new<u32>()
+    assert rhk_remap_meta_u32(inv_map, mut inv_seen, storage.META_ID_INVALID) == storage.META_ID_INVALID
+    assert !inv_seen.contains(storage.META_ID_INVALID)
+
+    // 2. Saturated u32::MAX refcount is dropped in O(1) on load, and corrupt/truncated saves fail closed.
+    let sim_rc: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim_rc)
+    provide { marrow.SimHost(sim_rc) } {
+        assert rhk_export_host_mcp1(storage.META_ID_INVALID).is_none()
+        assert rhk_export_host_mcp1(component.META_ID_EMPTY).is_none()
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+        assert component.ComponentInternTable.insert_with_id(mut seed.components, 5u32, raw_a.view_of())
+        assert component.ComponentInternTable.retain_n(mut seed.components, 5u32, std.u32.MAX)
+        assert component.ComponentInternTable.refcount(seed.components, 5u32) == std.u32.MAX
+        assert storage.StorageNetwork.insert(mut seed.world.storage, rs_canonical_to_resource_key(tool, 5u32), 1i64, false) == 1i64
+        assert rs_hooks_world_save(seed)
+        on_init()
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !component.ComponentInternTable.contains(bv.state.components, 5u32)
+                assert !rlh_t_has_jvm_component(bv.state.components)
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        let .Some(good_blob) = rlh_t_read_save_blob(rhk_world_blob_key()) else { assert false; return }
+        assert good_blob.len() > 16u64
+        assert marrow.Save.save_blob(rhk_world_blob_key(), good_blob.view_of()[0u64..(good_blob.len() - 4u64)])
+        assert !on_world_load()
+        on_shutdown()
+    }
+
+    // 3. Dirty on_shutdown persists large (> 64 KiB) patches and another mod's Blood-range meta_id.
+    let sim_sd1: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim_sd1)
+    let sim_sd2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim_sd2)
+    let other_blood_id: u32 = 0x9000_0042u32
+    provide { marrow.SimHost(sim_sd1) } {
+        let big_mid: u32 = marrow.WorldWrite.component_merge(0u32, raw_big.view_of())
+        assert big_mid != 0u32 && big_mid != storage.META_ID_INVALID
+        assert marrow.WorldWrite.component_intern(other_blood_id, raw_other_mod.view_of())
+        on_init()
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+        assert rs_hooks_world_save(seed)
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !component.ComponentInternTable.contains(bv.state.components, other_blood_id)
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, rs_canonical_to_resource_key(tool, big_mid), 1i64, false) == 1i64
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, rs_canonical_to_resource_key(tool, other_blood_id), 2i64, false) == 2i64
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        // Shut down directly without calling on_world_save.
+        on_shutdown()
+    }
+    assert rlh_t_copy_world_save(sim_sd1, sim_sd2)
+    provide { marrow.SimHost(sim_sd2) } {
+        // Shift host IDs with an unrelated patch and hydrate lazily via on_server_tick.
+        let _decoy: u32 = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        on_init()
+        let _ = on_server_tick()
+        let want_big: u32 = marrow.WorldWrite.component_merge(0u32, raw_big.view_of())
+        let want_other: u32 = marrow.WorldWrite.component_merge(0u32, raw_other_mod.view_of())
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !bv.foreign_renew_pending
+                assert !rlh_t_has_jvm_component(bv.state.components)
+                assert !component.ComponentInternTable.contains(bv.state.components, other_blood_id)
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, want_big)) == 1i64
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, want_other)) == 2i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        on_shutdown()
+    }
+
+    // 4. Fallback when component_merge returns META_ID_INVALID (for example FuzzHost):
+    //    nested pattern + foreign item move to a non-colliding Blood-range ID and mirror to host,
+    //    then cleanly move back to a host JVM-range ID when component_merge is available again.
+    let sim_fb1: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim_fb1)
+    let sim_fb2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim_fb2)
+    let seeded_a: u32 = component.blood_meta_id_from_hash(std.hash.xxh64(raw_a.view_of(), 0u64))
+    let fb_mid: u32 = 0u32
+    provide { marrow.SimHost(sim_fb1) } {
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+        assert rs_handle_block_place(mut seed, 0i32, 1i32, 64i32, 0i32, RS_CRAFTER, 0u8)
+        assert component.ComponentInternTable.insert_with_id(mut seed.components, 3u32, raw_a.view_of())
+        assert storage.StorageNetwork.insert(mut seed.world.storage, rs_canonical_to_resource_key(tool, 3u32), 1i64, false) == 1i64
+        // Occupy seeded_a as an un-tabled Blood-range reference to force collision avoidance.
+        assert storage.StorageNetwork.insert(mut seed.world.storage, rs_canonical_to_resource_key(tool, seeded_a), 4i64, false) == 4i64
+        let pat_spec: RsPatternSpec = RsPatternSpec {
+            tab: RsPatternTab.Crafting
+            fuzzy: false
+            recipe_id: 0u32
+            inputs: [RsPatternEntry.resource(0u8, tool, 3u32, 1i64)]
+            outputs: [RsPatternEntry.resource(0u8, rs_canonical_item_key(RS_QUARTZ_ENRICHED_IRON), 0u32, 1i64)]
+            byproducts: []
+        }
+        let .Some(pat_raw) = rs_encode_pattern_mcp1(pat_spec) else { assert false; return }
+        let .Some(pm) = component.ComponentInternTable.intern_canonical(mut seed.components, pat_raw.view_of()) else { assert false; return }
+        let .Some(cnid) = rs_find_node_at(seed.world.nodes, 0i32, 1i32, 64i32, 0i32) else { assert false; return }
+        assert rs_set_crafter_pattern_with_meta(mut seed, cnid, 0u64, .Some(88u32), pm)
+        assert rs_hooks_world_save(seed)
+        on_init()
+        provide { RlhTestNoMergeWorldWrite() } {
+            assert on_world_load()
+        }
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !component.ComponentInternTable.contains(bv.state.components, 3u32)
+                let .Some(got) = component.ComponentInternTable.lookup_id_by_bytes(bv.state.components, raw_a.view_of()) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                fb_mid = got
+                assert fb_mid >= component.BLOOD_META_ID_MIN && fb_mid <= component.BLOOD_META_ID_MAX
+                assert fb_mid != seeded_a
+                assert marrow.sim_has_interned_component(sim_fb1, fb_mid)
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, fb_mid)) == 1i64
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, seeded_a)) == 4i64
+                let .Some(cnid2) = rs_find_node_at(bv.state.world.nodes, 0i32, 1i32, 64i32, 0i32) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let c_pi: u64 = bv.state.world.nodes.payload_idx[cnid2.to_u64()].to_u64()
+                let pm2: u32 = bv.state.crafter_pattern_metas[c_pi][0u64]
+                let .Some((_, pm2_raw)) = component.ComponentInternTable.lookup_owned(bv.state.components, pm2) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                let .Some(spec2) = rs_decode_pattern_mcp1(pm2_raw.view_of()) else {
+                    rhk_release_live_box(handle, persisted, move bv)
+                    assert false
+                    return
+                }
+                assert spec2.inputs.len() == 1u64 && spec2.inputs[0u64].meta_id == fb_mid
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        assert on_world_save()
+        reset_rs_live_state()
+    }
+    assert rlh_t_copy_world_save(sim_fb1, sim_fb2)
+    provide { marrow.SimHost(sim_fb2) } {
+        on_init()
+        assert on_world_load()
+        let host_a: u32 = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        assert host_a != 0u32 && host_a < component.BLOOD_META_ID_MIN
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert !component.ComponentInternTable.contains(bv.state.components, fb_mid)
+                assert !rlh_t_has_jvm_component(bv.state.components)
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, host_a)) == 1i64
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, seeded_a)) == 4i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        on_shutdown()
+    }
+}
+
+test "rs_foreign_components_shutdown_after_teardown_and_dedup" {
+    let tool: content.CanonicalKey = rs_canonical_vanilla_key("diamond_pickaxe")
+    let raw_a: Vec<u8> = rlh_t_damage_patch(321i32)
+    let raw_b: Vec<u8> = rlh_t_damage_patch(654i32)
+
+    // 1. Clean save with an undelivered pending drop, followed by host intern teardown and
+    //    on_shutdown, must not overwrite the saved blob and strip foreign MCP1 bytes.
+    let sim1: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim1)
+    let sim2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim2)
+    let fault: std.sync.Shared<std.sync.Mutex<RlhTestDropFault>> =
+        std.sync.Shared.new_mutex<RlhTestDropFault>(rlh_t_fault_default(true))
+    defer std.sync.Shared.release_mutex(move fault)
+    let saved_before: Vec<u8> = Vec.new<u8>()
+    provide { marrow.SimHost(sim1) } {
+        let mid_a: u32 = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        let key_a: resource.ResourceKey = rs_canonical_to_resource_key(tool, mid_a)
+        on_init()
+        let seed: RsLiveState = RsLiveState.new()
+        assert rs_handle_block_place(mut seed, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+        assert rs_hooks_world_save(seed)
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, key_a, 1i64, false) == 1i64
+                bv.state.rlh_pending_drops.push(RlhPendingDrop {
+                    dim: 0i32
+                    x: 0i32
+                    y: 64i32
+                    z: 0i32
+                    key_bits: key_a.bits
+                    amount: 1i64
+                    disk_uuid_hi: 0u64
+                    disk_uuid_lo: 0u64
+                })
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        assert on_world_save()
+        let .Some(sb) = rlh_t_read_save_blob(rhk_world_blob_key()) else { assert false; return }
+        saved_before = move sb
+    }
+    // Simulate HostCoreRuntime clearing component interns / hostQueryHandler before HOOK_SHUTDOWN.
+    marrow.sim_clear_interned_components(sim1)
+    provide { marrow.SimHost(sim1) } {
+        provide { RlhTestFaultyWorldWrite(sim1, fault) } {
+            on_shutdown()
+        }
+        let .Some(sa) = rlh_t_read_save_blob(rhk_world_blob_key()) else { assert false; return }
+        assert std.bytes.eq(sa.view_of(), saved_before.view_of())
+    }
+    assert rlh_t_copy_world_save(sim1, sim2)
+    provide { marrow.SimHost(sim2) } {
+        let _decoy: u32 = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+        let want_a: u32 = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        on_init()
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let key_a2: resource.ResourceKey = rs_canonical_to_resource_key(tool, want_a)
+                assert storage.StorageNetwork.get(bv.state.world.storage, key_a2) == 1i64
+                assert bv.state.rlh_pending_drops.len() == 1u64
+                assert bv.state.rlh_pending_drops[0u64].key_bits == key_a2.bits
+                // Save in sim2, then mutate after teardown and shut down: backfill keeps raw_a.
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        assert on_world_save()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let plain: resource.ResourceKey = rs_canonical_to_resource_key(rs_canonical_vanilla_key("iron_ingot"), 0u32)
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, plain, 5i64, false) == 5i64
+                bv.dirty = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+    }
+    marrow.sim_clear_interned_components(sim2)
+    provide { marrow.SimHost(sim2) } {
+        provide { RlhTestFaultyWorldWrite(sim2, fault) } {
+            on_shutdown()
+        }
+    }
+    let sim3: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim3)
+    assert rlh_t_copy_world_save(sim2, sim3)
+    provide { marrow.SimHost(sim3) } {
+        let want_a3: u32 = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        on_init()
+        assert on_world_load()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let plain: resource.ResourceKey = rs_canonical_to_resource_key(rs_canonical_vanilla_key("iron_ingot"), 0u32)
+                assert storage.StorageNetwork.get(bv.state.world.storage, rs_canonical_to_resource_key(tool, want_a3)) == 1i64
+                assert storage.StorageNetwork.get(bv.state.world.storage, plain) == 5i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => { assert false; return },
+        }
+        on_shutdown()
+    }
+
+    // 2. Duplicate-bytes (`same`) remap on save merges a JVM alias into the existing Blood-range
+    //    entry across storage, pending drops, and PortBus raw_stock, and preserves raw_hash.
+    let sim_dup: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rlh_t_sim_new(640i32, 360i32)
+    defer marrow.sim_close(move sim_dup)
+    provide { marrow.SimHost(sim_dup) } {
+        let jvm_a: u32 = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        let st: RsLiveState = RsLiveState.new()
+        let pb: RsPortBusSync = RsPortBusSync.new()
+        assert rs_handle_block_place(mut st, 0i32, 0i32, 64i32, 0i32, RS_ITEM_STORAGE_BLOCK_1K, 0u8)
+        let .Some(own_a) = component.ComponentInternTable.intern_canonical(mut st.components, raw_a.view_of()) else {
+            assert false
+            return
+        }
+        assert own_a >= component.BLOOD_META_ID_MIN && own_a != jvm_a
+        let kj: resource.ResourceKey = rs_canonical_to_resource_key(tool, jvm_a)
+        let ko: resource.ResourceKey = rs_canonical_to_resource_key(tool, own_a)
+        assert storage.StorageNetwork.insert(mut st.world.storage, kj, 1i64, false) == 1i64
+        assert storage.StorageNetwork.insert(mut st.world.storage, ko, 2i64, false) == 2i64
+        st.rlh_pending_drops.push(RlhPendingDrop {
+            dim: 0i32
+            x: 0i32
+            y: 64i32
+            z: 0i32
+            key_bits: kj.bits
+            amount: 1i64
+            disk_uuid_hi: 0u64
+            disk_uuid_lo: 0u64
+        })
+        rpb_record_raw_stock(mut pb, kj, marrow.PORT_DOMAIN_ITEM, tool.id_hash, jvm_a, 1i64)
+        rpb_record_raw_stock(mut pb, ko, marrow.PORT_DOMAIN_ITEM, tool.id_hash, own_a, 2i64)
+        let missing: Vec<u32> = Vec.new<u32>()
+        let added: Vec<u32> = rhk_attach_session_components(mut st, mut pb, mut missing)
+        assert added.len() == 0u64 && missing.len() == 0u64
+        assert storage.StorageNetwork.get(st.world.storage, kj) == 0i64
+        assert storage.StorageNetwork.get(st.world.storage, ko) == 3i64
+        assert st.rlh_pending_drops[0u64].key_bits == ko.bits
+        assert RsPortBusSync.raw_stock_count(pb) == 1u64
+        assert rpb_raw_stock_of(pb, ko.bits, marrow.PORT_DOMAIN_ITEM, tool.id_hash, own_a) == 3i64
     }
 }
