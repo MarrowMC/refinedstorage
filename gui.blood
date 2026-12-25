@@ -3798,13 +3798,96 @@ priv fn rg_add_player_inv_slots(mut s: storage.ContainerSession, inv_y: i32) {
     }
 }
 
+/// Tag hash matching upgrades accepted by `Importer` (`Speed`, `Stack`, `Regulator`).
+pub fn rs_tag_importer_upgrades() -> u64 {
+    content.id_hash(RS_MOD_ID, "tag_importer_upgrades")
+}
+
+/// Tag hash matching upgrades accepted by `Exporter` (`Speed`, `Stack`, `Regulator`, `Autocrafting`).
+pub fn rs_tag_exporter_upgrades() -> u64 {
+    content.id_hash(RS_MOD_ID, "tag_exporter_upgrades")
+}
+
+/// Tag hash matching upgrades accepted by `Interface` (`Autocrafting`).
+pub fn rs_tag_interface_upgrades() -> u64 {
+    content.id_hash(RS_MOD_ID, "tag_interface_upgrades")
+}
+
+/// Tag hash matching upgrades accepted by `DiskInterface` (`Speed`, `Stack`).
+pub fn rs_tag_disk_interface_upgrades() -> u64 {
+    content.id_hash(RS_MOD_ID, "tag_disk_interface_upgrades")
+}
+
+/// Tag hash matching `refinedstorage:security_card` items.
+pub fn rs_tag_security_cards() -> u64 {
+    content.id_hash(RS_MOD_ID, "tag_security_cards")
+}
+
+/// Tag hash matching `refinedstorage:fallback_security_card` items.
+pub fn rs_tag_fallback_security_cards() -> u64 {
+    content.id_hash(RS_MOD_ID, "tag_fallback_security_cards")
+}
+
+priv fn rg_reg_atlas_tags(mut s: storage.ContainerSession, atlas_screen: RsAtlasScreen) {
+    match atlas_screen {
+        .DiskDrive => rds_reg_disk_tags(mut s),
+        .DiskInterface => {
+            rds_reg_disk_tags(mut s)
+            let t: u64 = rs_tag_disk_interface_upgrades()
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_SPEED), t)
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_STACK), t)
+        },
+        .Importer => {
+            let t: u64 = rs_tag_importer_upgrades()
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_SPEED), t)
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_STACK), t)
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_REGULATOR), t)
+        },
+        .Exporter => {
+            let t: u64 = rs_tag_exporter_upgrades()
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_SPEED), t)
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_STACK), t)
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_REGULATOR), t)
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_AUTOCRAFTING), t)
+        },
+        .Interface => {
+            let t: u64 = rs_tag_interface_upgrades()
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_UPGRADE_AUTOCRAFTING), t)
+        },
+        .SecurityManager => {
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_SECURITY_CARD), rs_tag_security_cards())
+            storage.ContainerSession.add_item_tag(mut s, rs_device_item_hash(RS_FALLBACK_SECURITY_CARD), rs_tag_fallback_security_cards())
+        },
+        _ => {},
+    }
+}
+
+priv fn rg_atlas_slot_tag(atlas_screen: RsAtlasScreen, kind: RsSlotKind) -> u64 {
+    match kind {
+        .Disk => rs_tag_storage_disks(),
+        .DiskInput => rs_tag_storage_disks(),
+        .SecurityCard => rs_tag_security_cards(),
+        .FallbackSecurityCard => rs_tag_fallback_security_cards(),
+        .Upgrade => match atlas_screen {
+            .Importer => rs_tag_importer_upgrades(),
+            .Exporter => rs_tag_exporter_upgrades(),
+            .Interface => rs_tag_interface_upgrades(),
+            .DiskInterface => rs_tag_disk_interface_upgrades(),
+            _ => rs_tag_importer_upgrades(),
+        },
+        _ => 0u64,
+    }
+}
+
 priv fn rg_add_atlas_slots(mut s: storage.ContainerSession, atlas_screen: RsAtlasScreen, visible_rows: u16) {
+    rg_reg_atlas_tags(mut s, atlas_screen)
     let spec: RsScreenSpec = rs_screen_spec(atlas_screen, visible_rows)
     let i: u16 = 0u16
     while i < spec.slot_count {
         if rs_screen_slot_at(atlas_screen, visible_rows, i) is .Some(sc) {
             let (sk, grp, cap): (storage.SlotKind, u8, i32) = rg_atlas_kind_to_session(sc.kind)
-            let _: u16 = storage.ContainerSession.add_slot(mut s, sk, grp, sc.x.to_i16(), sc.y.to_i16(), cap, 0u64)
+            let tag_h: u64 = rg_atlas_slot_tag(atlas_screen, sc.kind)
+            let _: u16 = storage.ContainerSession.add_slot(mut s, sk, grp, sc.x.to_i16(), sc.y.to_i16(), cap, tag_h)
         }
         i += 1u16
     }

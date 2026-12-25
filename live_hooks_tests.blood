@@ -1211,10 +1211,7 @@ test "every screen opens in reach only, accepts one click per revision and close
         let by: i32 = 64i32
         let bz: i32 = 0i32
         assert rs_handle_block_place(mut st, 0i32, bx, by, bz, blk_ids[i], RS_COLOR_LIGHT_BLUE)
-        // Put a spare disk in st.held_disks so clicking empty Drive slot 0 mounts it cleanly.
-        if blk_ids[i] == RS_DISK_DRIVE {
-            st.held_disks.push(storage.StorageDisk.new(9u64, 9u64, storage.KIND_MASK_ITEM, storage.DISK_ITEM_1K))
-        }
+        // Drive slot 0 requires a real carried disk item (set right after opening the screen below).
         // Keep one autocraft task alive when testing Monitor.
         if blk_ids[i] == RS_AUTOCRAFTING_MONITOR && st.world.active_tasks.len() == 0u64 {
             let p2: craft.CraftPlan = RsWorld.request_autocraft(mut st.world, plank_k, 4i64, 0u32)
@@ -1272,6 +1269,10 @@ test "every screen opens in reach only, accepts one click per revision and close
         assert !handle_rs_screen_click_from(mut st, 1u64, sid, rev, click_slots[i], false, 0i32, px + 30.0f64, py, pz)
         assert !handle_rs_screen_click_from(mut st, 1u64, sid, rev + 77u32, click_slots[i], false, 0i32, px, py, pz)
 
+        if blk_ids[i] == RS_DISK_DRIVE {
+            let d1k_h: u64 = rs_canonical_item_key(RS_ITEM_DISK_1K).id_hash
+            rhk_set_active_carried(mut st, storage.SlotStack.new(d1k_h, 1i32, 1i32, 0u32))
+        }
         // Valid click succeeds and bumps revision.
         assert handle_rs_screen_click_from(mut st, 1u64, sid, rev, click_slots[i], false, 0i32, px, py, pz)
         assert st.screen_rev != rev
@@ -4515,7 +4516,7 @@ test "breaking a machine drops its data and disks, and nothing in creative mode"
         let spi: u64 = seed.world.nodes.payload_idx[snid.to_u64()].to_u64()
         let scard: SecurityCard = SecurityCard.new(0x1111u64, 0x2222u64, PERM_INSERT | PERM_EXTRACT)
         SecurityManager.set_card(mut seed.phase2.security_managers[spi], scard)
-        SecurityManager.set_default_mask(mut seed.phase2.security_managers[spi], PERM_EXTRACT)
+        SecurityManager.apply_fallback_card(mut seed.phase2.security_managers[spi], .Some(FallbackSecurityCard.new(PERM_EXTRACT)))
 
         assert rs_handle_block_place(mut seed, 0i32, 5i32, 64i32, 0i32, RS_DISK_INTERFACE, RS_COLOR_LIGHT_BLUE)
         let .Some(dinid) = rs_find_node_at(seed.world.nodes, 0i32, 5i32, 64i32, 0i32) else { assert false; return }

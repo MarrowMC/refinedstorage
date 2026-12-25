@@ -47,6 +47,8 @@ pub struct SecurityManager {
     pub owner_lo: u64
     /// Fallback permission bitmask applied to non-owner players without a matching card.
     pub default_mask: u8
+    /// `true` when a physical `FallbackSecurityCard` item is installed in this manager.
+    pub has_fallback_card: bool
     /// When `false`, security enforcement is bypassed and every permission check succeeds.
     pub active: bool
     /// Per-player override cards.
@@ -74,6 +76,7 @@ pub fn SecurityManager.with_capacity(
         owner_hi: owner_hi
         owner_lo: owner_lo
         default_mask: default_mask & PERM_ALL
+        has_fallback_card: false
         active: active
         cards: Vec.with_capacity<SecurityCard>(card_cap)
     }
@@ -1064,8 +1067,14 @@ pub fn FallbackSecurityCard.new(perm_mask: u8) -> FallbackSecurityCard {
 /// `PERM_NONE`).
 pub fn SecurityManager.apply_fallback_card(mut mgr: SecurityManager, card: Option<FallbackSecurityCard>) {
     match card {
-        .Some(c) => mgr.default_mask = c.perm_mask & PERM_ALL,
-        .None => mgr.default_mask = PERM_NONE,
+        .Some(c) => {
+            mgr.default_mask = c.perm_mask & PERM_ALL
+            mgr.has_fallback_card = true
+        },
+        .None => {
+            mgr.default_mask = PERM_NONE
+            mgr.has_fallback_card = false
+        },
     }
 }
 
