@@ -96,9 +96,14 @@ pub const RS_PROP_STATE: str = "state"
 /// particle-only bus-head block models (`importer`, `exporter`, `external_storage`,
 /// `constructor/{active,inactive}`, `destructor/{active,inactive}`) so vanilla chunk
 /// meshes do not emit stray unoriented/duplicate nozzle plates alongside `Gpu`,
-/// plus 17 4-way horizontal `direction` blockstates (`disk_drive` and the 16 dyed
-/// `disk_interface` blocks, replacing upstream single-variant custom-loader blockstates).
-pub const RS_FALLBACK_ASSET_COUNT: u32 = 146u32
+/// 17 4-way horizontal `direction` blockstates (`disk_drive` and the 16 dyed
+/// `disk_interface` blocks, replacing upstream single-variant custom-loader blockstates),
+/// plus 1 non-colliding English translation overlay (`assets/refinedstorage_marrow/lang/en_us.json`).
+pub const RS_FALLBACK_ASSET_COUNT: u32 = 147u32
+
+/// Number of sorted English translation entries emitted in
+/// `assets/refinedstorage_marrow/lang/en_us.json` (22 dyed block families x 15 non-default colors).
+pub const RS_LANG_OVERLAY_KEY_COUNT: u32 = RS_DYED_FAMILY_COUNT * 15u32
 
 /// Total deterministic block loot tables (one per registered block).
 pub const RS_LOOT_TABLE_COUNT: u32 = 368u32
@@ -887,6 +892,12 @@ priv fn rd_add_item(mut b: content.ContentPackBuilder, path: str, item_id: u32, 
     content.ContentPackBuilder.add_item_in_tab(mut b, RS_MOD_ID, path, idef, RS_MOD_ID, RS_TAB_GENERAL_PATH)
 }
 
+priv fn rd_set_item_desc_key(mut b: content.ContentPackBuilder, path: str, desc_key: str) {
+    let ex: content.ItemExtras = content.item_extras_empty()
+    ex.desc_key = desc_key.clone()
+    let _: bool = content.ContentPackBuilder.set_item_extras(mut b, RS_MOD_ID, path, ex)
+}
+
 priv fn rd_register_blocks(mut b: content.ContentPackBuilder) {
     // Declare built-in `STATE_FACING` / `STATE_FACING_6` on `BlockDef.state_bits` so the
     // Minecraft 26.4.1 `MarrowBlock` host registers placement facing (front faces the player by
@@ -1068,9 +1079,14 @@ priv fn rd_register_items(mut b: content.ContentPackBuilder) {
     rd_add_item(mut b, "upgrade", RS_UPGRADE_BLANK, upgrade)
     rd_add_item(mut b, "speed_upgrade", RS_UPGRADE_SPEED, upgrade)
     rd_add_item(mut b, "stack_upgrade", RS_UPGRADE_STACK, upgrade)
+    // Upstream `FortuneUpgradeItem` uses `item.refinedstorage.fortune_upgrade.{1,2,3}`
+    // across all 19 shipped locales rather than `item.refinedstorage.fortune_{1,2,3}_upgrade`.
     rd_add_item(mut b, "fortune_1_upgrade", RS_UPGRADE_FORTUNE_1, upgrade)
+    rd_set_item_desc_key(mut b, "fortune_1_upgrade", "item.refinedstorage.fortune_upgrade.1")
     rd_add_item(mut b, "fortune_2_upgrade", RS_UPGRADE_FORTUNE_2, upgrade)
+    rd_set_item_desc_key(mut b, "fortune_2_upgrade", "item.refinedstorage.fortune_upgrade.2")
     rd_add_item(mut b, "fortune_3_upgrade", RS_UPGRADE_FORTUNE_3, upgrade)
+    rd_set_item_desc_key(mut b, "fortune_3_upgrade", "item.refinedstorage.fortune_upgrade.3")
     rd_add_item(mut b, "silk_touch_upgrade", RS_UPGRADE_SILK_TOUCH, upgrade)
     rd_add_item(mut b, "regulator_upgrade", RS_UPGRADE_REGULATOR, upgrade)
     rd_add_item(mut b, "autocrafting_upgrade", RS_UPGRADE_AUTOCRAFTING, upgrade)
@@ -1156,7 +1172,7 @@ priv fn rd_register_meta(mut b: content.ContentPackBuilder) {
         mut b,
         RS_MOD_ID,
         "wrench",
-        "subtitles.refinedstorage.wrench",
+        "refinedstorage.subtitle.wrench",
         content.SoundDef {
             id_hash: 0u64
             name_off: 0u32
@@ -1356,7 +1372,7 @@ priv fn rd_add_keybind(
         mut b,
         RS_MOD_ID,
         path,
-        "category.refinedstorage.key_bindings",
+        "key.category.refinedstorage.keymappings",
         content.KeybindDef {
             id_hash: 0u64
             name_off: 0u32
@@ -1689,6 +1705,205 @@ priv fn rd_add_marrow_fallback_models(mut clot: pack.ClotBuilder) {
     }
 }
 
+// Non-colliding client lang overlay supplying the 330 non-default dyed block
+// translation keys absent from upstream `assets/refinedstorage/lang/en_us.json`
+// (pinned at `refinedmods/refinedstorage2` `2cc9de77`). Upstream composes these
+// at runtime via `BlockColorMap` using `item.refinedstorage.color_and_item_name`
+// (`"%s %s"`) with `color.minecraft.<dye>` and `block.refinedstorage.<family>`.
+// Using the `refinedstorage_marrow` namespace avoids shadowing upstream
+// `assets/refinedstorage/lang/en_us.json` on Marrow 0.3.7/0.3.8 while Minecraft
+// merges all namespace `en_us.json` files together. Keep the generated output
+// byte-identical (LF) to `assets/refinedstorage_marrow/lang/en_us.json`.
+priv const RD_LANG_OVERLAY_PATH: str = "assets/refinedstorage_marrow/lang/en_us.json"
+
+priv struct RdLangEntry {
+    priv key: str
+    priv val: str
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rd_color_title(color: u8) -> str {
+    match color {
+        0u8 => "White",
+        1u8 => "Orange",
+        2u8 => "Magenta",
+        3u8 => "Light Blue",
+        4u8 => "Yellow",
+        5u8 => "Lime",
+        6u8 => "Pink",
+        7u8 => "Gray",
+        8u8 => "Light Gray",
+        9u8 => "Cyan",
+        10u8 => "Purple",
+        11u8 => "Blue",
+        12u8 => "Brown",
+        13u8 => "Green",
+        14u8 => "Red",
+        15u8 => "Black",
+        _ => "",
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rd_cmp_bytes_lex(a: [u8], b: [u8]) -> Ordering {
+    let lim: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0u64
+    while i < lim {
+        if a[i] < b[i] {
+            return Ordering.Less
+        }
+        if a[i] > b[i] {
+            return Ordering.Greater
+        }
+        i += 1u64
+    }
+    if a.len() < b.len() {
+        Ordering.Less
+    } else if a.len() > b.len() {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+priv fn rd_push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let hex: [u8] = "0123456789abcdef"
+    let raw: [u8] = s
+    out.push_byte('"')
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == 0x08u8 {
+            out.push_str("\\b")
+        } else if c == 0x0Cu8 {
+            out.push_str("\\f")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex[((c >> 4u8) & 0x0Fu8).to_u64()])
+            out.push_byte(hex[(c & 0x0Fu8).to_u64()])
+        } else {
+            out.push_byte(c)
+        }
+        i += 1u64
+    }
+    out.push_byte('"')
+}
+
+priv fn rd_append_dyed_family_lang(
+    mut out: Vec<RdLangEntry>,
+    family: str,
+    base_title: str,
+    default_color: u8,
+) {
+    let color: u8 = 0u8
+    while color < RS_COLOR_COUNT {
+        if color != default_color {
+            let cname: str = rs_color_name(color)
+            let ctitle: str = rd_color_title(color)
+            out.push(RdLangEntry {
+                key: "block.refinedstorage.${cname}_${family}"
+                val: "${ctitle} ${base_title}"
+            })
+        }
+        color += 1u8
+    }
+}
+
+/// Builds the deterministic, sorted, 2-space-indented LF JSON payload for
+/// `assets/refinedstorage_marrow/lang/en_us.json`, covering all
+/// `RS_LANG_OVERLAY_KEY_COUNT` (`330`) non-default dyed block variants absent
+/// from upstream `assets/refinedstorage/lang/en_us.json`
+/// (`refinedmods/refinedstorage2` `2cc9de77`).
+pub fn build_refinedstorage_lang_overlay_en_us() -> str {
+    let entries: Vec<RdLangEntry> = Vec.with_capacity<RdLangEntry>(RS_LANG_OVERLAY_KEY_COUNT.to_u64())
+    let d_net: u8 = RS_COLOR_DEFAULT_NETWORK
+    let d_cab: u8 = RS_COLOR_DEFAULT_CABLE
+    let d_bus: u8 = RS_COLOR_DEFAULT_BUS
+
+    // Exact upstream `block.refinedstorage.<family>` English names (22 dyed families).
+    rd_append_dyed_family_lang(mut entries, "autocrafter", "Autocrafter", d_net)
+    rd_append_dyed_family_lang(mut entries, "autocrafter_manager", "Autocrafter Manager", d_net)
+    rd_append_dyed_family_lang(mut entries, "autocrafting_monitor", "Autocrafting Monitor", d_net)
+    rd_append_dyed_family_lang(mut entries, "cable", "Cable", d_cab)
+    rd_append_dyed_family_lang(mut entries, "constructor", "Constructor", d_bus)
+    rd_append_dyed_family_lang(mut entries, "controller", "Controller", d_net)
+    rd_append_dyed_family_lang(mut entries, "crafting_grid", "Crafting Grid", d_net)
+    rd_append_dyed_family_lang(mut entries, "creative_controller", "Creative Controller", d_net)
+    rd_append_dyed_family_lang(mut entries, "destructor", "Destructor", d_bus)
+    rd_append_dyed_family_lang(mut entries, "detector", "Detector", d_net)
+    rd_append_dyed_family_lang(mut entries, "disk_interface", "Disk Interface", d_net)
+    rd_append_dyed_family_lang(mut entries, "exporter", "Exporter", d_bus)
+    rd_append_dyed_family_lang(mut entries, "external_storage", "External Storage", d_bus)
+    rd_append_dyed_family_lang(mut entries, "grid", "Grid", d_net)
+    rd_append_dyed_family_lang(mut entries, "importer", "Importer", d_bus)
+    rd_append_dyed_family_lang(mut entries, "network_monitor", "Network Monitor", d_net)
+    rd_append_dyed_family_lang(mut entries, "network_receiver", "Network Receiver", d_net)
+    rd_append_dyed_family_lang(mut entries, "network_transmitter", "Network Transmitter", d_net)
+    rd_append_dyed_family_lang(mut entries, "pattern_grid", "Pattern Grid", d_net)
+    rd_append_dyed_family_lang(mut entries, "relay", "Relay", d_net)
+    rd_append_dyed_family_lang(mut entries, "security_manager", "Security Manager", d_net)
+    rd_append_dyed_family_lang(mut entries, "wireless_transmitter", "Wireless Transmitter", d_net)
+
+    // Deterministic lexicographical sort over entry indices (shell sort, no string moves).
+    let n: u64 = entries.len()
+    let order: Vec<u64> = Vec.with_capacity<u64>(n)
+    let oi: u64 = 0u64
+    while oi < n {
+        order.push(oi)
+        oi += 1u64
+    }
+    let gap: u64 = n / 2u64
+    while gap > 0u64 {
+        let i: u64 = gap
+        while i < n {
+            let cur: u64 = order[i]
+            let j: u64 = i
+            while j >= gap && rd_cmp_bytes_lex(entries[order[j - gap]].key, entries[cur].key) == Ordering.Greater {
+                let prev: u64 = order[j - gap]
+                order[j] = prev
+                j -= gap
+            }
+            order[j] = cur
+            i += 1u64
+        }
+        gap = gap / 2u64
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n * 72u64)
+    out.push_str("{\n")
+    let k: u64 = 0u64
+    let wrote: bool = false
+    while k < n {
+        let idx: u64 = order[k]
+        if k == 0u64 || rd_cmp_bytes_lex(entries[order[k - 1u64]].key, entries[idx].key) != Ordering.Equal {
+            if wrote {
+                out.push_str(",\n")
+            }
+            out.push_str("  ")
+            rd_push_json_str(mut out, entries[idx].key)
+            out.push_str(": ")
+            rd_push_json_str(mut out, entries[idx].val)
+            wrote = true
+        }
+        k += 1u64
+    }
+    if wrote {
+        out.push_byte('\n')
+    }
+    out.push_str("}\n")
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
 priv fn rd_build_mcnt_clot_builder(mcnt_view: [u8]) -> pack.ClotBuilder {
     let clot: pack.ClotBuilder = pack.ClotBuilder.new()
     // Matches `mods/refinedstorage/marrow.blood`: caps [.Machine, .Hud, .Net],
@@ -1702,6 +1917,8 @@ priv fn rd_build_mcnt_clot_builder(mcnt_view: [u8]) -> pack.ClotBuilder {
     let _: u32 = clot.add_mod(RS_MOD_ID, "0.1.0", 2u8, caps, hooks)
     let topo: [u16; 1] = [0u16]
     clot.set_topo_order(topo)
+    let lang_overlay: str = build_refinedstorage_lang_overlay_en_us()
+    clot.add_asset(RD_LANG_OVERLAY_PATH, lang_overlay)
     rd_add_v3_monitor_fallbacks(mut clot)
     rd_add_marrow_fallback_models(mut clot)
     let elem_count: u32 = RS_BLOCK_COUNT + RS_ITEM_COUNT
@@ -1711,17 +1928,21 @@ priv fn rd_build_mcnt_clot_builder(mcnt_view: [u8]) -> pack.ClotBuilder {
 
 /// Builds and returns the canonical deterministic, BLAKE3-256-sealed companion `.clot`
 /// image for `refinedstorage` containing all 368 blocks (22 dyed families x 16 colors
-/// plus 16 uncolored blocks), 423 items (368 block items plus 55 pure items), `MSHP`
-/// and `MSH2` shapes, and `MBSP` block-state properties in `SECT_CONTENT_DEFS` (`10`).
+/// plus 16 uncolored blocks), 423 items (368 block items plus 55 pure items), `MITX`
+/// `desc_key` overrides for the 3 Fortune upgrades, `MSHP` and `MSH2` shapes, and
+/// `MBSP` block-state properties in `SECT_CONTENT_DEFS` (`10`).
 ///
-/// Embeds only the `RS_FALLBACK_ASSET_COUNT` (`146`) fallback JSON entries: 69 v3.x
+/// Embeds only the `RS_FALLBACK_ASSET_COUNT` (`147`) fallback JSON entries: 69 v3.x
 /// `network_monitor` and `{,creative_}wireless_network_monitor` assets, 53
 /// non-colliding `marrow_fallback/` models (`disk_drive` block/item, 16 dyed cables,
 /// `pattern`, `{,creative_}portable_grid`, and 16 dyed `disk_interface` block/item pairs),
 /// 7 particle-only empty bus-head block models (`importer`, `exporter`,
 /// `external_storage`, `constructor/{active,inactive}`, `destructor/{active,inactive}`),
-/// plus 17 4-way horizontal `direction` blockstates (`disk_drive` and 16 dyed
-/// `disk_interface` blocks).
+/// 17 4-way horizontal `direction` blockstates (`disk_drive` and 16 dyed
+/// `disk_interface` blocks), plus the non-colliding
+/// `assets/refinedstorage_marrow/lang/en_us.json` overlay (`RS_LANG_OVERLAY_KEY_COUNT`
+/// dyed block names). Leaves `assets/refinedstorage/lang/en_us.json` and
+/// `SECT_LOCALIZATION` absent so upstream localization is never shadowed when mounted directly.
 pub fn build_refinedstorage_mcnt_clot() -> Vec<u8> {
     let mcnt: Vec<u8> = build_rs_content_pack()
     let clot: pack.ClotBuilder = rd_build_mcnt_clot_builder(mcnt.view_of())
