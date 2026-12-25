@@ -132,10 +132,10 @@ priv fn ctm_seed() -> RsLiveState {
     st
 }
 
-// Some of these are clicks in a screen. The click works on the borrowed box, and `on_client_tick`
-// stands for the hook that gives the box back.
+// Some of these are clicks in a screen. The click works on the borrowed box, and what it owes to a
+// neighbour is paid by the next `on_server_tick`.
 priv fn ctm_click(mut p: CtmPlay, op: u64, a: u64, b: u64) needs {
-    marrow.Core, marrow.Input, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save,
+    marrow.Core, marrow.Input, marrow.Ui, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save,
 } {
     let .Ready { handle, persisted, slot } = rhk_try_claim_existing() else { assert false; return }
     let live: RhkLiveBox = move slot
@@ -173,7 +173,7 @@ priv fn ctm_click(mut p: CtmPlay, op: u64, a: u64, b: u64) needs {
     }
     live.dirty = true
     rhk_release_live_box(handle, persisted, move live)
-    let _ = on_client_tick()
+    let _ = on_server_tick()
 }
 
 priv fn ctm_register(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, p: CtmPlay, i: u64) {
@@ -183,7 +183,7 @@ priv fn ctm_register(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, p: C
 }
 
 priv fn ctm_step(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, mut p: CtmPlay, op: u64, a: u64, b: u64) needs {
-    marrow.Core, marrow.Input, marrow.Gpu, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save,
+    marrow.Core, marrow.Input, marrow.Ui, marrow.Gpu, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save,
 } {
     let i: u64 = a % 3u64
     let k: marrow.PortEndpointKey = p.neighbours[i].key

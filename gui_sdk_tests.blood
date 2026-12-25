@@ -947,6 +947,31 @@ priv fn rgst_live_mesh_count(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState
     })
 }
 
+priv fn rgst_live_mesh_ids(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> Vec<u32> {
+    std.sync.Shared.with_mutex<marrow.SimState, Vec<u32>>(sim, |mut s: marrow.SimState| -> Vec<u32> {
+        let out: Vec<u32> = Vec.with_capacity<u32>(s.mesh_uploads.len())
+        let i: u64 = 0u64
+        while i < s.mesh_uploads.len() {
+            out.push(s.mesh_uploads[i].mesh_id)
+            i += 1u64
+        }
+        out
+    })
+}
+
+priv fn rgst_has_live_mesh_id(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, mesh_id: u32) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+        let i: u64 = 0u64
+        while i < s.mesh_uploads.len() {
+            if s.mesh_uploads[i].mesh_id == mesh_id {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
 test "rs_hooks_gpu_release_on_empty_world_load_and_shutdown" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rgst_sim(640i32, 360i32)
     defer marrow.sim_close(move sim)
@@ -1006,8 +1031,15 @@ test "rs_hooks_gpu_release_on_empty_world_load_and_shutdown" {
         assert on_world_save()
         assert on_world_render_instanced() > 0u32
         assert rgst_live_mesh_count(sim) > 0u64
+        let old_ids: Vec<u32> = rgst_live_mesh_ids(sim)
+        assert old_ids.len() > 0u64
         assert on_world_load()
-        assert rgst_live_mesh_count(sim) == 0u64
+        assert on_world_render_instanced() > 0u32
+        let oi: u64 = 0u64
+        while oi < old_ids.len() {
+            assert !rgst_has_live_mesh_id(sim, old_ids[oi])
+            oi += 1u64
+        }
 
         // 4. Re-render, wipe saved blob, call on_world_load (returns false) -> GPU handles released.
         assert on_world_render_instanced() > 0u32
@@ -1017,6 +1049,7 @@ test "rs_hooks_gpu_release_on_empty_world_load_and_shutdown" {
         })
         assert marrow.Save.save_blob(RS_SAVE_KEY_RENDER_CAM, rbuf)
         assert !on_world_load()
+        assert on_world_render_instanced() == 0u32
         assert rgst_live_mesh_count(sim) == 0u64
 
         // 5. Place cable, render, then on_shutdown -> all GPU handles released.
@@ -1429,36 +1462,7 @@ test "rs_gui_sdk_render_uses_player_inv_slots_when_valid" {
 priv layer RgstQualifiedFocusUi(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     uctx: std.sync.Shared<std.sync.Mutex<ui.UiContext>>,
-): marrow.Ui {
-    fn viewport() -> (f32, f32) { provide { marrow.SimHost(s) } { marrow.Ui.viewport() } }
-    fn tokens() -> theme.ThemeTokens { provide { marrow.SimHost(s) } { marrow.Ui.tokens() } }
-    fn measure_text(content: str, font_page: u8, scale: f32, flags: u8) -> f32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.measure_text(content, font_page, scale, flags) }
-    }
-    fn line_height(font_page: u8, scale: f32) -> f32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.line_height(font_page, scale) }
-    }
-    fn surface(r: marrow.Rect, style: marrow.SurfaceStyle) {
-        provide { marrow.SimHost(s) } { marrow.Ui.surface(r, style) }
-    }
-    fn glyph_run(id: str, content: str, x: f32, y: f32, font_page: u8, scale: f32, rgba: u32, flags: u8) {
-        provide { marrow.SimHost(s) } { marrow.Ui.glyph_run(id, content, x, y, font_page, scale, rgba, flags) }
-    }
-    fn item(id: str, stack: marrow.ItemView, r: marrow.Rect) {
-        provide { marrow.SimHost(s) } { marrow.Ui.item(id, stack, r) }
-    }
-    fn r#region(id: str, r: marrow.Rect, exclude_hud: bool) {
-        provide { marrow.SimHost(s) } { marrow.Ui.r#region(id, r, exclude_hud) }
-    }
-    fn sprite(sprite_key: u64, src: marrow.Rect, dst: marrow.Rect, tint: u32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.Ui.sprite(sprite_key, src, dst, tint) }
-    }
-    fn nine_slice(sprite_id: u32, r: marrow.Rect, scale: f32, tile_center: bool, tint: u32) {
-        provide { marrow.SimHost(s) } { marrow.Ui.nine_slice(sprite_id, r, scale, tile_center, tint) }
-    }
-    fn tiled_sprite(sprite_id: u32, r: marrow.Rect, fill_px: f32, vertical: bool, scroll_y: f32, tint: u32) {
-        provide { marrow.SimHost(s) } { marrow.Ui.tiled_sprite(sprite_id, r, fill_px, vertical, scroll_y, tint) }
-    }
+): marrow.Ui needs { marrow.Ui } {
     fn text_edit(id: str, val: str, placeholder: str, max_bytes: u32, r: marrow.Rect, opts: u8) -> marrow.InputResult {
         let _ = opts
         std.sync.Shared.with_mutex<ui.UiContext, marrow.InputResult>(uctx, |mut ctx: ui.UiContext| -> marrow.InputResult {
@@ -1482,50 +1486,13 @@ priv layer RgstQualifiedFocusUi(
             }
         })
     }
-    fn sense(id: str, role: marrow.UiRole, label: str, r: marrow.Rect) -> marrow.Interaction {
-        provide { marrow.SimHost(s) } { marrow.Ui.sense(id, role, label, r) }
-    }
-    fn sense_ex(id: str, role: marrow.UiRole, label: str, value: f32, checked: bool, enabled: bool, r: marrow.Rect) -> marrow.Interaction {
-        provide { marrow.SimHost(s) } { marrow.Ui.sense_ex(id, role, label, value, checked, enabled, r) }
-    }
-    fn hit_test(r: marrow.Rect) -> bool { provide { marrow.SimHost(s) } { marrow.Ui.hit_test(r) } }
-    fn slot(id: str, stack: marrow.ItemView, r: marrow.Rect) -> marrow.SlotAction {
-        provide { marrow.SimHost(s) } { marrow.Ui.slot(id, stack, r) }
-    }
-    fn slot_ex(id: str, stack: marrow.ItemView, r: marrow.Rect, flags: u8) -> marrow.SlotAction {
-        provide { marrow.SimHost(s) } { marrow.Ui.slot_ex(id, stack, r, flags) }
-    }
-    fn hovered_ingredient() -> Option<marrow.ItemView> {
-        provide { marrow.SimHost(s) } { marrow.Ui.hovered_ingredient() }
-    }
-    fn exclusions(mut out: [marrow.Rect]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.exclusions(mut out) }
-    }
-    fn drag_payload() -> marrow.DragPayload { provide { marrow.SimHost(s) } { marrow.Ui.drag_payload() } }
-    fn set_drag_payload(p: marrow.DragPayload) { provide { marrow.SimHost(s) } { marrow.Ui.set_drag_payload(p) } }
-    fn drag_slots(mut out: [u32]) -> u32 { provide { marrow.SimHost(s) } { marrow.Ui.drag_slots(mut out) } }
-    fn drag_axis(id: str, label: str, val: f32, lo: f32, hi: f32, step: f32, vertical: bool, r: marrow.Rect) -> (f32, marrow.Interaction) {
-        provide { marrow.SimHost(s) } { marrow.Ui.drag_axis(id, label, val, lo, hi, step, vertical, r) }
-    }
-    fn push_clip(r: marrow.Rect) { provide { marrow.SimHost(s) } { marrow.Ui.push_clip(r) } }
-    fn pop_clip() { provide { marrow.SimHost(s) } { marrow.Ui.pop_clip() } }
-    fn push_layer(layer: marrow.UiLayer) { provide { marrow.SimHost(s) } { marrow.Ui.push_layer(layer) } }
-    fn pop_layer() { provide { marrow.SimHost(s) } { marrow.Ui.pop_layer() } }
-    fn begin_tooltip(id: str, w: f32, h: f32) -> marrow.Rect {
-        provide { marrow.SimHost(s) } { marrow.Ui.begin_tooltip(id, w, h) }
-    }
-    fn tooltip(id: str, msg: str) { provide { marrow.SimHost(s) } { marrow.Ui.tooltip(id, msg) } }
-    fn scroll_offset(id: str, area: marrow.Rect, content_h: f32, view_h: f32, step_px: f32) -> f32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.scroll_offset(id, area, content_h, view_h, step_px) }
-    }
-    fn set_scroll_offset(id: str, y: f32) { provide { marrow.SimHost(s) } { marrow.Ui.set_scroll_offset(id, y) } }
-    fn capture_mouse() { provide { marrow.SimHost(s) } { marrow.Ui.capture_mouse() } }
     fn set_focus(id: u64) {
         provide { marrow.SimHost(s) } { marrow.Ui.set_focus(id) }
         std.sync.Shared.with_mutex<ui.UiContext, ()>(uctx, |mut ctx: ui.UiContext| {
             ui.set_focus(mut ctx, id)
         })
     }
+    ..
 }
 
 priv fn rgst_begin_ui_frame_with_text(
@@ -1629,7 +1596,7 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     st_n.active_screen = RsActiveScreen.Grid
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "abc")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_n, mut ui_n)
     }
     assert marrow.sim_ui_focused_id(sim) == 0u64
@@ -1640,7 +1607,7 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     st_n.grid_search_mode = RsSearchMode.NormalAuto
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "z")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_n, mut ui_n)
     }
     assert marrow.sim_ui_focused_id(sim) == 0u64
@@ -1651,7 +1618,7 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     st_n.grid_search_mode = RsSearchMode.Synced
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "def")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_n, mut ui_sy)
     }
     assert marrow.sim_ui_focused_id(sim) == 0u64
@@ -1664,7 +1631,7 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     let _ = RsLiveState.open_screen_for_player(mut st_a, st_a.local_session_player_id, RsActiveScreen.Grid, pos, 0i32, 0.5f64, 64.5f64, 0.5f64)
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "ore")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_a, mut ui_a)
     }
     assert marrow.sim_ui_focused_id(sim) == want_hash
@@ -1678,7 +1645,7 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     st_a.screen_rev += 1u32
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "x")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_a, mut ui_a)
     }
     assert marrow.sim_ui_focused_id(sim) == 0u64
@@ -1690,7 +1657,7 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     let _ = RsLiveState.open_screen_for_player(mut st_a, st_a.local_session_player_id, RsActiveScreen.Grid, pos, 0i32, 0.5f64, 64.5f64, 0.5f64)
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "s")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_a, mut ui_a)
     }
     assert marrow.sim_ui_focused_id(sim) == want_hash
@@ -1704,13 +1671,13 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     st_a.active_screen = RsActiveScreen.None
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_a, mut ui_a)
     }
     let _ = RsLiveState.open_screen_for_player(mut st_a, st_a.local_session_player_id, RsActiveScreen.PortableGrid, pos, 0i32, 0.5f64, 64.5f64, 0.5f64)
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "gem")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_a, mut ui_a)
     }
     assert marrow.sim_ui_focused_id(sim) == want_hash
@@ -1723,7 +1690,7 @@ test "rs_gui_sdk_search_autofocus_once_per_open_and_accepts_typing" {
     })
     marrow.sim_advance_frame(sim)
     rgst_begin_ui_frame_with_text(uctx, "!")
-    provide { RgstQualifiedFocusUi(sim, uctx) } {
+    provide { marrow.SimHost(sim), RgstQualifiedFocusUi(sim, uctx) } {
         let _ = rs_gui_sdk_frame(mut st_a, mut ui_a)
     }
     assert marrow.sim_ui_focused_id(sim) == 0u64
@@ -1840,27 +1807,7 @@ priv struct RgstSpriteProbe {
 priv layer RgstSpriteUi(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     probe: std.sync.Shared<std.sync.Mutex<RgstSpriteProbe>>,
-): marrow.Ui {
-    fn viewport() -> (f32, f32) { provide { marrow.SimHost(s) } { marrow.Ui.viewport() } }
-    fn tokens() -> theme.ThemeTokens { provide { marrow.SimHost(s) } { marrow.Ui.tokens() } }
-    fn measure_text(content: str, font_page: u8, scale: f32, flags: u8) -> f32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.measure_text(content, font_page, scale, flags) }
-    }
-    fn line_height(font_page: u8, scale: f32) -> f32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.line_height(font_page, scale) }
-    }
-    fn surface(r: marrow.Rect, style: marrow.SurfaceStyle) {
-        provide { marrow.SimHost(s) } { marrow.Ui.surface(r, style) }
-    }
-    fn glyph_run(id: str, content: str, x: f32, y: f32, font_page: u8, scale: f32, rgba: u32, flags: u8) {
-        provide { marrow.SimHost(s) } { marrow.Ui.glyph_run(id, content, x, y, font_page, scale, rgba, flags) }
-    }
-    fn item(id: str, stack: marrow.ItemView, r: marrow.Rect) {
-        provide { marrow.SimHost(s) } { marrow.Ui.item(id, stack, r) }
-    }
-    fn r#region(id: str, r: marrow.Rect, exclude_hud: bool) {
-        provide { marrow.SimHost(s) } { marrow.Ui.r#region(id, r, exclude_hud) }
-    }
+): marrow.Ui needs { marrow.Ui } {
     fn sprite(sprite_key: u64, src: marrow.Rect, dst: marrow.Rect, tint: u32) -> bool {
         let _ = src
         let _ = dst
@@ -1874,25 +1821,6 @@ priv layer RgstSpriteUi(
             }
         })
     }
-    fn nine_slice(sprite_id: u32, r: marrow.Rect, scale: f32, tile_center: bool, tint: u32) {
-        provide { marrow.SimHost(s) } { marrow.Ui.nine_slice(sprite_id, r, scale, tile_center, tint) }
-    }
-    fn tiled_sprite(sprite_id: u32, r: marrow.Rect, fill_px: f32, vertical: bool, scroll_y: f32, tint: u32) {
-        provide { marrow.SimHost(s) } { marrow.Ui.tiled_sprite(sprite_id, r, fill_px, vertical, scroll_y, tint) }
-    }
-    fn text_edit(id: str, val: str, placeholder: str, max_bytes: u32, r: marrow.Rect, opts: u8) -> marrow.InputResult {
-        provide { marrow.SimHost(s) } { marrow.Ui.text_edit(id, val, placeholder, max_bytes, r, opts) }
-    }
-    fn sense(id: str, role: marrow.UiRole, label: str, r: marrow.Rect) -> marrow.Interaction {
-        provide { marrow.SimHost(s) } { marrow.Ui.sense(id, role, label, r) }
-    }
-    fn sense_ex(id: str, role: marrow.UiRole, label: str, value: f32, checked: bool, enabled: bool, r: marrow.Rect) -> marrow.Interaction {
-        provide { marrow.SimHost(s) } { marrow.Ui.sense_ex(id, role, label, value, checked, enabled, r) }
-    }
-    fn hit_test(r: marrow.Rect) -> bool { provide { marrow.SimHost(s) } { marrow.Ui.hit_test(r) } }
-    fn slot(id: str, stack: marrow.ItemView, r: marrow.Rect) -> marrow.SlotAction {
-        provide { marrow.SimHost(s) } { marrow.Ui.slot(id, stack, r) }
-    }
     fn slot_ex(id: str, stack: marrow.ItemView, r: marrow.Rect, flags: u8) -> marrow.SlotAction {
         if (flags & marrow.SLOT_FLAG_NO_FRAME) != 0u8 {
             std.sync.Shared.with_mutex<RgstSpriteProbe, ()>(probe, |mut p: RgstSpriteProbe| {
@@ -1901,32 +1829,7 @@ priv layer RgstSpriteUi(
         }
         provide { marrow.SimHost(s) } { marrow.Ui.slot_ex(id, stack, r, flags) }
     }
-    fn hovered_ingredient() -> Option<marrow.ItemView> {
-        provide { marrow.SimHost(s) } { marrow.Ui.hovered_ingredient() }
-    }
-    fn exclusions(mut out: [marrow.Rect]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.exclusions(mut out) }
-    }
-    fn drag_payload() -> marrow.DragPayload { provide { marrow.SimHost(s) } { marrow.Ui.drag_payload() } }
-    fn set_drag_payload(p: marrow.DragPayload) { provide { marrow.SimHost(s) } { marrow.Ui.set_drag_payload(p) } }
-    fn drag_slots(mut out: [u32]) -> u32 { provide { marrow.SimHost(s) } { marrow.Ui.drag_slots(mut out) } }
-    fn drag_axis(id: str, label: str, val: f32, lo: f32, hi: f32, step: f32, vertical: bool, r: marrow.Rect) -> (f32, marrow.Interaction) {
-        provide { marrow.SimHost(s) } { marrow.Ui.drag_axis(id, label, val, lo, hi, step, vertical, r) }
-    }
-    fn push_clip(r: marrow.Rect) { provide { marrow.SimHost(s) } { marrow.Ui.push_clip(r) } }
-    fn pop_clip() { provide { marrow.SimHost(s) } { marrow.Ui.pop_clip() } }
-    fn push_layer(layer: marrow.UiLayer) { provide { marrow.SimHost(s) } { marrow.Ui.push_layer(layer) } }
-    fn pop_layer() { provide { marrow.SimHost(s) } { marrow.Ui.pop_layer() } }
-    fn begin_tooltip(id: str, w: f32, h: f32) -> marrow.Rect {
-        provide { marrow.SimHost(s) } { marrow.Ui.begin_tooltip(id, w, h) }
-    }
-    fn tooltip(id: str, msg: str) { provide { marrow.SimHost(s) } { marrow.Ui.tooltip(id, msg) } }
-    fn scroll_offset(id: str, area: marrow.Rect, content_h: f32, view_h: f32, step_px: f32) -> f32 {
-        provide { marrow.SimHost(s) } { marrow.Ui.scroll_offset(id, area, content_h, view_h, step_px) }
-    }
-    fn set_scroll_offset(id: str, y: f32) { provide { marrow.SimHost(s) } { marrow.Ui.set_scroll_offset(id, y) } }
-    fn capture_mouse() { provide { marrow.SimHost(s) } { marrow.Ui.capture_mouse() } }
-    fn set_focus(id: u64) { provide { marrow.SimHost(s) } { marrow.Ui.set_focus(id) } }
+    ..
 }
 
 test "rs_gui_sdk_backdrop_dark_ink_buttons_and_scrollbar_ridges" {
@@ -1945,7 +1848,7 @@ test "rs_gui_sdk_backdrop_dark_ink_buttons_and_scrollbar_ridges" {
     st.dark = false
     let ui_st: RsGuiSdkUiState = RsGuiSdkUiState.new()
 
-    provide { RgstSpriteUi(sim, probe) } {
+    provide { marrow.SimHost(sim), RgstSpriteUi(sim, probe) } {
         let act: RsGuiSdkAction = rs_gui_sdk_render(st, mut ui_st)
         assert rs_gui_sdk_action_rendered(act)
     }
@@ -1995,7 +1898,7 @@ test "rs_gui_sdk_backdrop_dark_ink_buttons_and_scrollbar_ridges" {
     // Dark theme retains light ink with drop shadow on dark-slate buttons.
     st.dark = true
     rgst_clear_frame(sim)
-    provide { RgstSpriteUi(sim, probe) } {
+    provide { marrow.SimHost(sim), RgstSpriteUi(sim, probe) } {
         let act_d: RsGuiSdkAction = rs_gui_sdk_render(st, mut ui_st)
         assert rs_gui_sdk_action_rendered(act_d)
     }
@@ -2029,7 +1932,7 @@ test "rs_gui_sdk_upstream_sheet_skips_opaque_backing_and_frames_baked_slots" {
     st.dark = false
     let ui_st: RsGuiSdkUiState = RsGuiSdkUiState.new()
 
-    provide { RgstSpriteUi(sim, probe) } {
+    provide { marrow.SimHost(sim), RgstSpriteUi(sim, probe) } {
         let act: RsGuiSdkAction = rs_gui_sdk_render(st, mut ui_st)
         assert rs_gui_sdk_action_rendered(act)
     }
@@ -2669,21 +2572,25 @@ test "Disk Drive filters accept vanilla items and items of other mods" {
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "inv_34", marrow.SlotAction.QuickMove)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.WorldRead.player_slot_get(pid, 7u16).amount == 5i64
 
         // 1. Pick up minecraft:diamond onto cursor and click drive_filter_0.
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "inv_34", marrow.SlotAction.PickupAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 7u16))
 
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "drive_filter_0", marrow.SlotAction.PlaceAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         // Put diamonds back down intact (count 5 preserved, never consumed by ghost slot).
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "inv_34", marrow.SlotAction.PlaceAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let dia_back: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 7u16)
         assert dia_back.key.bits == diamond_h && dia_back.amount == 5i64
 
@@ -2691,14 +2598,17 @@ test "Disk Drive filters accept vanilla items and items of other mods" {
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "inv_28", marrow.SlotAction.PickupAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 1u16))
 
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "drive_filter_1", marrow.SlotAction.PlaceAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "inv_28", marrow.SlotAction.PlaceAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         let cap_back: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 1u16)
         assert cap_back.key.bits == cap_h && cap_back.amount == 2i64
 
@@ -2716,6 +2626,7 @@ test "Disk Drive filters accept vanilla items and items of other mods" {
         })
         marrow.sim_click(sim, "drive_filter_2")
         assert on_hud_2d()
+        let _ = on_server_tick()
         std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut s: marrow.SimState| {
             s.drag_payload = marrow.DragPayload { kind: 0u8, key: 0u64, meta_hash: 0u64, amount: 0i64 }
             s.hovered_id = ""
@@ -2741,12 +2652,15 @@ test "Disk Drive filters accept vanilla items and items of other mods" {
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "inv_28", marrow.SlotAction.PickupAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "io_filter_0", marrow.SlotAction.PlaceAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         rgst_clear_frame(sim)
         marrow.sim_set_slot_action(sim, "inv_28", marrow.SlotAction.PlaceAll)
         assert on_hud_2d()
+        let _ = on_server_tick()
         assert marrow.WorldRead.player_slot_get(pid, 1u16).amount == 2i64
         rgst_clear_frame(sim)
         assert on_hud_2d()
@@ -2804,7 +2718,7 @@ priv layer RgstV265CountingAssets(
 
 priv layer RgstV265CountingGpu(
     cnt: std.sync.Shared<std.sync.Mutex<RgstV265Counters>>,
-): marrow.Gpu {
+): marrow.Gpu needs { marrow.Gpu } {
     fn mesh_register(_asset_hash: u64) -> u32 { 0u32 }
     fn mesh_draw_instanced(_mesh_id: u32, instances: [marrow.MeshInstance]) {
         let miss: u32 = 0u32
@@ -2853,7 +2767,7 @@ priv layer RgstV265CountingGpu(
         })
     }
     fn mesh_set_texture(_mesh_id: u32, _tex_id: u32) -> bool { true }
-    fn texture_delete(_tex_id: u32) -> bool { true }
+    ..
 }
 
 test "the atlas uploads once and clears the colour of transparent pixels" {

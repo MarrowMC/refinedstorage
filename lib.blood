@@ -147,14 +147,23 @@ pub fn rs_render_hud_2d(st: RsModState) needs { marrow.Ui } {
     if !st.hud_open {
         return
     }
-    if !marrow.Ui.panel("rs:card", "Refined Storage", marrow.rect(12.0f32, 12.0f32, 236.0f32, 92.0f32)) {
-        return
-    }
+    let panel_r: marrow.Rect = marrow.rect(12.0f32, 12.0f32, 236.0f32, 92.0f32)
+    let _: marrow.Interaction = marrow.Ui.sense("rs:card", marrow.UiRole.Panel, "Refined Storage", panel_r)
+    marrow.Ui.surface(panel_r, marrow.SurfaceStyle {
+        mode: marrow.SURF_SOLID_RECT
+        rgba0: 0x101012E0u32
+        rgba1: 0x101012E0u32
+        radius_px: 0u8
+        border_half_px: 2u8
+        uv: (0u16, 0u16, 0u16, 0u16)
+        aux: (0u8, 0u8, 0u8, 0u8)
+        flags: marrow.SURF_FLAG_BORDER
+    })
     let state_label: str = if RsSyncMsg.is_active(st.last_sync) { "online" } else { "offline" }
     let tasks: u32 = RsSyncMsg.running_tasks(st.last_sync)
-    marrow.Ui.text("rs:state", "status $state_label", 22.0f32, 40.0f32, 0xF2F2F2FFu32)
-    marrow.Ui.text("rs:drain", "drain ${st.last_sync.energy_drain} FE/t", 22.0f32, 58.0f32, 0xF2F2F2FFu32)
-    marrow.Ui.text("rs:tasks", "nodes ${st.last_sync.node_count}  tasks $tasks", 22.0f32, 76.0f32, 0xB8B8C0FFu32)
+    marrow.Ui.glyph_run("rs:state", "status $state_label", 22.0f32, 40.0f32, 0u8, 1.0f32, 0xF2F2F2FFu32, marrow.GLYPH_FLAG_SHADOW)
+    marrow.Ui.glyph_run("rs:drain", "drain ${st.last_sync.energy_drain} FE/t", 22.0f32, 58.0f32, 0u8, 1.0f32, 0xF2F2F2FFu32, marrow.GLYPH_FLAG_SHADOW)
+    marrow.Ui.glyph_run("rs:tasks", "nodes ${st.last_sync.node_count}  tasks $tasks", 22.0f32, 76.0f32, 0u8, 1.0f32, 0xB8B8C0FFu32, marrow.GLYPH_FLAG_SHADOW)
 }
 
 /// Handles a single C2S container click payload on `RS_CHANNEL_ACTION`, validating it against

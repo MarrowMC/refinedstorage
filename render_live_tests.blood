@@ -1080,7 +1080,7 @@ priv fn rrl_t_read_counts(c: std.sync.Shared<std.sync.Mutex<RrlGpuCounts>>) -> R
     std.sync.Shared.with_mutex<RrlGpuCounts, RrlGpuCounts>(c, |mut st: RrlGpuCounts| -> RrlGpuCounts { st })
 }
 
-priv layer RrlCountingGpu(c: std.sync.Shared<std.sync.Mutex<RrlGpuCounts>>): marrow.Gpu {
+priv layer RrlCountingGpu(c: std.sync.Shared<std.sync.Mutex<RrlGpuCounts>>): marrow.Gpu needs { marrow.Gpu } {
     fn mesh_register(_asset_hash: u64) -> u32 {
         std.sync.Shared.with_mutex<RrlGpuCounts, u32>(c, |mut st: RrlGpuCounts| -> u32 {
             st.register_calls += 1u32
@@ -1125,9 +1125,10 @@ priv layer RrlCountingGpu(c: std.sync.Shared<std.sync.Mutex<RrlGpuCounts>>): mar
             true
         })
     }
+    ..
 }
 
-priv layer RrlRefuseGpu(): marrow.Gpu {
+priv layer RrlRefuseGpu(): marrow.Gpu needs { marrow.Gpu } {
     fn mesh_register(_asset_hash: u64) -> u32 {
         assert false
         0u32
@@ -1149,6 +1150,7 @@ priv layer RrlRefuseGpu(): marrow.Gpu {
         0u32
     }
     fn mesh_unregister(_mesh_id: u32) -> bool { false }
+    ..
 }
 
 @budget(max_heap_allocs: 0)
@@ -1163,6 +1165,8 @@ priv fn rrl_t_zero_alloc_submit(
 }
 
 test "render_live mesh_upload_v32 payloads, eviction unregister, and release_gpu_handles" {
+    let host: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move host)
     let counts = std.sync.Shared.new_mutex<RrlGpuCounts>(rrl_t_counts_new(false))
     defer std.sync.Shared.release_mutex(move counts)
 
@@ -1208,7 +1212,7 @@ test "render_live mesh_upload_v32 payloads, eviction unregister, and release_gpu
     )
     w.nodes.active[di_node.to_u64()] = true
 
-    provide { RrlCountingGpu(counts) } {
+    provide { marrow.SimHost(host), RrlCountingGpu(counts) } {
         let s1: RsRenderStats = rs_submit_world_render(mut cache, w, p2, atlas, cam)
         assert s1.submitted_instances == 8u32
         assert s1.registered_meshes == 7u32
@@ -1275,7 +1279,7 @@ test "render_live recovers from mesh_register refusal and guards unaligned build
     let _: u32 = RsNodePool.add_cable(mut w.nodes, 0i32, 0i32, 64i32, -1i32, RS_COLOR_GRAY)
 
     // Frame 1 under refusing GPU: builds meshes, skips draw (mesh_id == 0), 0 registrations.
-    let s_ref: RsRenderStats = provide { marrow.Gpu = RrlRefuseGpu() } {
+    let s_ref: RsRenderStats = provide { marrow.SimHost(sim), marrow.Gpu = RrlRefuseGpu() } {
         rs_submit_world_render(mut cache, w, p2, atlas, cam)
     }
     assert s_ref.rebuilt_nodes == 2u32
@@ -1312,6 +1316,8 @@ test "render_live recovers from mesh_register refusal and guards unaligned build
 }
 
 test "rs_audit_render_live_handle_lifecycle_nan_cover_and_far_cam" {
+    let host: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move host)
     let counts = std.sync.Shared.new_mutex<RrlGpuCounts>(rrl_t_counts_new(false))
     defer std.sync.Shared.release_mutex(move counts)
 
@@ -1333,7 +1339,7 @@ test "rs_audit_render_live_handle_lifecycle_nan_cover_and_far_cam" {
     assert !RsRenderCache.set_cover(mut cache, c1, content.FACE_UP, RS_COVER_SOLID, mesh.FaceUvs.uniform(inf_uv))
     assert RsRenderCache.cover_mask(cache, c1) == 0u16
 
-    provide { RrlCountingGpu(counts) } {
+    provide { marrow.SimHost(host), RrlCountingGpu(counts) } {
         let s1: RsRenderStats = rs_submit_world_render(mut cache, w, p2, atlas, cam)
         assert s1.registered_meshes == 1u32
         assert rrl_t_read_counts(counts).upload_calls == 1u32
