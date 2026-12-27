@@ -1858,6 +1858,7 @@ test "rs_live_hooks_crafter_6mode_acm_clicks_portable_refcount_and_color_masks" 
             pending_host_carried: Vec.new<RhkDeferredCarried>()
             pending_slot_writes: Vec.new<RhkPendingSlotWrite>()
             synced_node_active: Vec.new<u8>()
+            synced_detector_power: Vec.new<u8>()
         }
         rhk_save_active_handheld_if_portable(mut live_box)
         assert component.ComponentInternTable.refcount(live_box.state.components, mid) == 1u32
@@ -2076,6 +2077,7 @@ test "a failed portable grid slot write keeps the old component, and relay faces
         pending_host_carried: Vec.new<RhkDeferredCarried>()
         pending_slot_writes: Vec.new<RhkPendingSlotWrite>()
         synced_node_active: Vec.new<u8>()
+        synced_detector_power: Vec.new<u8>()
     }
 
     provide { marrow.SimHost(sim) } {

@@ -3767,6 +3767,38 @@ priv fn rlh_find_switcher_at(switchers: [Switcher], dim: i32, x: i32, y: i32, z:
     Option<u64>.None
 }
 
+priv fn rlh_find_kind_payload_node(nodes: RsNodePool, kind: RsNodeKind, payload_idx: u64) -> Option<u32> {
+    let i: u64 = 0u64
+    while i < nodes.alive.len() {
+        if nodes.alive[i] && nodes.kinds[i] == kind && nodes.payload_idx[i].to_u64() == payload_idx {
+            return .Some(i.to_u32())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn rlh_refresh_detectors(mut st: RsLiveState) {
+    let powered: bool = st.phase2_powered
+    let det_n: u64 = st.phase2.detectors.len()
+    rlh_resize_bool_vec(mut st.detector_outputs, det_n, false)
+    let high_count: u32 = 0u32
+    let dti: u64 = 0u64
+    while dti < det_n {
+        let on: bool = if powered {
+            eval_detector_network(st.phase2.detectors[dti], st.world.storage)
+        } else {
+            false
+        }
+        st.detector_outputs[dti] = on
+        if on {
+            high_count += 1u32
+        }
+        dti += 1u64
+    }
+    st.last_detectors_high = high_count
+}
+
 priv fn rlh_step_phase2(mut st: RsLiveState) {
     rlh_step_phase2_impl(mut st, true)
 }
@@ -3780,30 +3812,32 @@ priv fn rlh_step_phase2_impl(mut st: RsLiveState, step_offline_ctor_dtor: bool) 
         if powered && st.phase2.manipulators[dmi].active && st.disk_manip_rate > 0i64 {
             let mode: DiskManipMode = st.phase2.manipulators[dmi].mode
             let rate: i64 = st.disk_manip_rate
-            let di_nid_opt: Option<u32> = .None
-            let dni: u64 = 0u64
-            while dni < st.world.nodes.alive.len() {
-                if st.world.nodes.alive[dni]
-                    && st.world.nodes.kinds[dni] == RsNodeKind.DiskInterface
-                    && st.world.nodes.payload_idx[dni].to_u64() == dmi
-                {
-                    di_nid_opt = .Some(dni.to_u32())
-                    break
-                }
-                dni += 1u64
-            }
+            let di_nid_opt: Option<u32> = rlh_find_kind_payload_node(st.world.nodes, RsNodeKind.DiskInterface, dmi)
+            let di_enabled: bool = true
             if di_nid_opt is .Some(di_nid) {
-                let di_up: UpgradeSet = st.world.nodes.upgrades[di_nid.to_u64()]
+                let di_nu: u64 = di_nid.to_u64()
+                let di_rm: RedstoneMode = if dmi < st.disk_interface_redstone.len() && st.disk_interface_redstone[dmi] != 0u8 {
+                    redstone_mode_from_u8(st.disk_interface_redstone[dmi]) ?? st.world.nodes.redstone_mode[di_nu]
+                } else {
+                    st.world.nodes.redstone_mode[di_nu]
+                }
+                di_enabled = redstone_mode_allows(di_rm, st.world.nodes.redstone_powered[di_nu])
+                    && (!st.world.graph_enforced || RsNetworkGraph.node_is_powered(st.world.graph, di_nid))
+                let di_up: UpgradeSet = st.world.nodes.upgrades[di_nu]
                 if di_up.speed > 0u8 || di_up.stack {
                     let is_fl: bool = rac_manip_work_is_fluid(st.phase2.manipulators[dmi])
                     rate = rs_disk_interface_batch_size(di_up, is_fl)
                 }
             }
-            let moved: i64 = DiskManipulator.step(
-                mut st.phase2.manipulators[dmi],
-                mut st.world.storage,
-                rate,
-            )
+            let moved: i64 = if di_enabled {
+                DiskManipulator.step(
+                    mut st.phase2.manipulators[dmi],
+                    mut st.world.storage,
+                    rate,
+                )
+            } else {
+                0i64
+            }
             if moved > 0i64 {
                 st.last_io_moved = resource.sat_add_i64(st.last_io_moved, moved)
                 let signed: i64 = match mode {
@@ -3972,7 +4006,13 @@ priv fn rlh_step_phase2_impl(mut st: RsLiveState, step_offline_ctor_dtor: bool) 
                 st.phase2.relays[ri].active = closed
                 closed
             },
-            .None => powered && rel.active,
+            .None => {
+                let node_ok: bool = match rlh_find_kind_payload_node(st.world.nodes, RsNodeKind.Relay, ri) {
+                    .Some(rnid) => RsNodePool.node_is_enabled(st.world.nodes, rnid),
+                    .None => true,
+                }
+                powered && rel.active && node_ok
+            },
         }
         st.relay_states[ri] = eff_active
         if eff_active {
@@ -3986,35 +4026,43 @@ priv fn rlh_step_phase2_impl(mut st: RsLiveState, step_offline_ctor_dtor: bool) 
     let mi: u64 = 0u64
     while mi < st.phase2.monitors.len() {
         if powered {
-            let _: bool = StorageMonitor.refresh(mut st.phase2.monitors[mi], st.world.storage)
+            let sm_ok: bool = match rlh_find_kind_payload_node(st.world.nodes, RsNodeKind.StorageMonitor, mi) {
+                .Some(mnid) => {
+                    let mnu: u64 = mnid.to_u64()
+                    let sm_rm: RedstoneMode = if mi < st.storage_monitor_redstone.len() && st.storage_monitor_redstone[mi] != 0u8 {
+                        redstone_mode_from_u8(st.storage_monitor_redstone[mi]) ?? st.world.nodes.redstone_mode[mnu]
+                    } else {
+                        st.world.nodes.redstone_mode[mnu]
+                    }
+                    redstone_mode_allows(sm_rm, st.world.nodes.redstone_powered[mnu])
+                },
+                .None => true,
+            }
+            if sm_ok {
+                let _: bool = StorageMonitor.refresh(mut st.phase2.monitors[mi], st.world.storage)
+            }
         }
         mi += 1u64
     }
 
     // 6. Detectors.
-    let det_n: u64 = st.phase2.detectors.len()
-    rlh_resize_bool_vec(mut st.detector_outputs, det_n, false)
-    let high_count: u32 = 0u32
-    let dti: u64 = 0u64
-    while dti < det_n {
-        let on: bool = if powered {
-            eval_detector_network(st.phase2.detectors[dti], st.world.storage)
-        } else {
-            false
-        }
-        st.detector_outputs[dti] = on
-        if on {
-            high_count += 1u32
-        }
-        dti += 1u64
-    }
-    st.last_detectors_high = high_count
+    rlh_refresh_detectors(mut st)
 
     // 7. Wireless Transmitters & Network Links telemetry.
     let wl_on: u32 = 0u32
     let wi: u64 = 0u64
     while wi < st.phase2.transmitters.len() {
-        if powered && st.phase2.transmitters[wi].active {
+        let tx_on: bool = match rlh_find_kind_payload_node(st.world.nodes, RsNodeKind.WirelessTransmitter, wi) {
+            .Some(wnid) => {
+                let en: bool = powered
+                    && RsNodePool.node_is_enabled(st.world.nodes, wnid)
+                    && (!st.world.graph_enforced || RsNetworkGraph.node_is_powered(st.world.graph, wnid))
+                st.phase2.transmitters[wi].active = en
+                en
+            },
+            .None => powered && st.phase2.transmitters[wi].active,
+        }
+        if tx_on {
             wl_on += 1u32
         }
         wi += 1u64
