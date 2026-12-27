@@ -738,8 +738,10 @@ priv struct RhkLiveBox {
     pub pending_host_carried: Vec<RhkDeferredCarried>
     /// Deferred `set_player_slot` writes awaiting retry after a non-revertible partial swap failure.
     pub pending_slot_writes: Vec<RhkPendingSlotWrite>
-    /// Per-node last synced vanilla `active` BlockState (`0` unknown, `1` false, `2` true).
+    /// Per-node last synced vanilla `active` (or Detector `powered`) BlockState (`0` unknown, `1` false, `2` true).
     pub synced_node_active: Vec<u8>
+    /// Per-node last synced Detector emitted redstone level (`0` unknown, `1` power 0, `2` power 15).
+    pub synced_detector_power: Vec<u8>
 }
 
 priv enum RhkBoxClaim {
@@ -828,6 +830,7 @@ priv fn rhk_fresh_box(gen: u64) -> RhkLiveBox {
         pending_host_carried: Vec.new<RhkDeferredCarried>()
         pending_slot_writes: Vec.new<RhkPendingSlotWrite>()
         synced_node_active: Vec.new<u8>()
+        synced_detector_power: Vec.new<u8>()
     }
 }
 
@@ -1070,6 +1073,7 @@ priv fn rhk_reset_box_in_place(
     box_val.pending_host_carried.clear()
     box_val.pending_slot_writes.clear()
     box_val.synced_node_active.clear()
+    box_val.synced_detector_power.clear()
     next_gen
 }
 
@@ -2460,6 +2464,7 @@ priv fn rhk_ensure_world_hydrated(mut box_val: RhkLiveBox) -> bool needs { marro
             box_val.foreign_renew_pending = true
             box_val.saved_this_session = false
             box_val.synced_node_active.clear()
+            box_val.synced_detector_power.clear()
             // A freshly hydrated world has no open host MarrowScreen; keep rs_hooks_world_load
             // separate for save-codec callers that inspect persisted screen state directly.
             rhk_clear_restored_screen_state(mut box_val)
@@ -8472,12 +8477,13 @@ priv fn rhk_node_kind_has_active_state(kind: RsNodeKind) -> bool {
     }
 }
 
-priv fn rhk_sync_block_active_state(
+priv fn rhk_sync_block_bool_prop(
     dim: i32,
     x: i32,
     y: i32,
     z: i32,
-    active: bool,
+    prop_name: str,
+    value: bool,
 ) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let cur_sid: u32 = marrow.WorldRead.get_block(dim, x, y, z)
     if cur_sid == 0u32 || cur_sid == marrow.BLOCK_UNLOADED {
@@ -8489,7 +8495,8 @@ priv fn rhk_sync_block_active_state(
     if !cur_name.starts_with("refinedstorage:") {
         return false
     }
-    let .Some(next_name) = rhk_replace_active_prop(cur_name, active) else {
+    let val_str: str = if value { "true" } else { "false" }
+    let .Some(next_name) = rhk_replace_state_prop(cur_name, prop_name, val_str) else {
         return false
     }
     if next_name == cur_name {
@@ -8504,18 +8511,149 @@ priv fn rhk_sync_block_active_state(
     false
 }
 
+priv fn rhk_sync_block_active_state(
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    active: bool,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    rhk_sync_block_bool_prop(dim, x, y, z, "active", active)
+}
+
+priv fn rhk_clear_detector_redstone(dim: i32, x: i32, y: i32, z: i32) needs { marrow.WorldWrite } {
+    let zero: [u8; 6] = [0u8; 6]
+    marrow.WorldWrite.redstone_set_sided(dim, x, y, z, zero, zero)
+}
+
+priv fn rhk_detector_node_emitting(st: RsLiveState, nu: u64) -> bool {
+    if !st.world.nodes.active[nu] {
+        return false
+    }
+    if st.world.graph_enforced && !RsNetworkGraph.node_is_powered(st.world.graph, nu.to_u32()) {
+        return false
+    }
+    let pi: u64 = st.world.nodes.payload_idx[nu].to_u64()
+    pi < st.detector_outputs.len() && st.detector_outputs[pi]
+}
+
+priv fn rhk_has_neighbor_redstone(dim: i32, x: i32, y: i32, z: i32) -> bool needs { marrow.WorldRead } {
+    let f: u8 = 0u8
+    while f < world_pool.FACE_COUNT {
+        if BlockFacing.from_u8(f) is .Some(bf) {
+            if rhk_offset_pos_checked(x, y, z, bf) is .Some((nx, ny, nz)) {
+                let opp: u8 = f ^ 1u8
+                let (weak, strong): (u8, u8) = marrow.WorldRead.redstone_signal(dim, nx, ny, nz, opp)
+                if weak > 0u8 || strong > 0u8 {
+                    return true
+                }
+            }
+        }
+        f += 1u8
+    }
+    false
+}
+
+priv fn rhk_node_needs_redstone_sample(st: RsLiveState, nu: u64) -> bool {
+    let kind: RsNodeKind = st.world.nodes.kinds[nu]
+    if kind == RsNodeKind.Cable || kind == RsNodeKind.MachineCasing || kind == RsNodeKind.Detector {
+        return false
+    }
+    if st.world.nodes.redstone_mode[nu] != RedstoneMode.Ignore {
+        return true
+    }
+    if kind == RsNodeKind.Crafter {
+        return true
+    }
+    if kind == RsNodeKind.DiskInterface {
+        let pi: u64 = st.world.nodes.payload_idx[nu].to_u64()
+        return pi < st.disk_interface_redstone.len() && st.disk_interface_redstone[pi] != 0u8
+    }
+    if kind == RsNodeKind.StorageMonitor {
+        let pi: u64 = st.world.nodes.payload_idx[nu].to_u64()
+        return pi < st.storage_monitor_redstone.len() && st.storage_monitor_redstone[pi] != 0u8
+    }
+    false
+}
+
+priv fn rhk_sample_node_redstone(mut st: RsLiveState, nu: u64) -> bool needs { marrow.WorldRead } {
+    let dim: i32 = st.world.nodes.dim[nu]
+    let x: i32 = st.world.nodes.x[nu]
+    let y: i32 = st.world.nodes.y[nu]
+    let z: i32 = st.world.nodes.z[nu]
+    if !marrow.WorldRead.is_loaded(dim, rhk_chunk_coord(x), rhk_chunk_coord(z)) {
+        return false
+    }
+    let powered: bool = rhk_has_neighbor_redstone(dim, x, y, z)
+    if powered != st.world.nodes.redstone_powered[nu] {
+        let _: bool = RsNodePool.set_redstone_powered(mut st.world.nodes, nu.to_u32(), powered)
+        return true
+    }
+    false
+}
+
+priv fn rhk_sample_world_redstone(mut st: RsLiveState) needs { marrow.WorldRead } {
+    let nn: u64 = st.world.nodes.alive.len()
+    let i: u64 = 0u64
+    while i < nn {
+        if st.world.nodes.alive[i] && rhk_node_needs_redstone_sample(st, i) {
+            let _: bool = rhk_sample_node_redstone(mut st, i)
+        }
+        i += 1u64
+    }
+    let si: u64 = 0u64
+    while si < st.phase2.switchers.len() {
+        let sw: Switcher = st.phase2.switchers[si]
+        if marrow.WorldRead.is_loaded(sw.dim, rhk_chunk_coord(sw.x), rhk_chunk_coord(sw.z)) {
+            let powered: bool = rhk_has_neighbor_redstone(sw.dim, sw.x, sw.y, sw.z)
+            if powered != sw.redstone_powered {
+                st.phase2.switchers[si].redstone_powered = powered
+            }
+        }
+        si += 1u64
+    }
+    if st.world.graph_enforced && st.world.nodes.graph_dirty {
+        RsWorld.rebuild_network_graph(mut st.world)
+    }
+}
+
 priv fn rhk_sync_active_block_states(mut box_val: RhkLiveBox) needs { marrow.WorldRead, marrow.WorldWrite } {
     let nn: u64 = box_val.state.world.nodes.alive.len()
     while box_val.synced_node_active.len() < nn {
         box_val.synced_node_active.push(0u8)
     }
+    while box_val.synced_detector_power.len() < nn {
+        box_val.synced_detector_power.push(0u8)
+    }
     let i: u64 = 0u64
     while i < nn {
-        if !box_val.state.world.nodes.alive[i]
-            || !rhk_node_kind_has_active_state(box_val.state.world.nodes.kinds[i])
-        {
+        if !box_val.state.world.nodes.alive[i] {
             box_val.synced_node_active[i] = 0u8
+            box_val.synced_detector_power[i] = 0u8
+        } else if box_val.state.world.nodes.kinds[i] == RsNodeKind.Detector {
+            let emitting: bool = rhk_detector_node_emitting(box_val.state, i)
+            let want: u8 = if emitting { 2u8 } else { 1u8 }
+            let dim: i32 = box_val.state.world.nodes.dim[i]
+            let x: i32 = box_val.state.world.nodes.x[i]
+            let y: i32 = box_val.state.world.nodes.y[i]
+            let z: i32 = box_val.state.world.nodes.z[i]
+            if box_val.synced_detector_power[i] != want {
+                let lvl: u8 = if emitting { 15u8 } else { 0u8 }
+                let weak: [u8; 6] = [lvl; 6]
+                let strong: [u8; 6] = [0u8; 6]
+                marrow.WorldWrite.redstone_set_sided(dim, x, y, z, weak, strong)
+                box_val.synced_detector_power[i] = want
+            }
+            if box_val.synced_node_active[i] != want {
+                if rhk_sync_block_bool_prop(dim, x, y, z, "powered", emitting) {
+                    box_val.synced_node_active[i] = want
+                }
+            }
+        } else if !rhk_node_kind_has_active_state(box_val.state.world.nodes.kinds[i]) {
+            box_val.synced_node_active[i] = 0u8
+            box_val.synced_detector_power[i] = 0u8
         } else {
+            box_val.synced_detector_power[i] = 0u8
             let active: bool = box_val.state.world.nodes.active[i]
             let want: u8 = if active { 2u8 } else { 1u8 }
             if box_val.synced_node_active[i] != want {
@@ -8542,13 +8680,18 @@ priv fn rhk_handle_wrench_action(
     let pid: u64 = if ctx.actor_entity != 0u64 { ctx.actor_entity } else { box_val.state.local_session_player_id }
     let (actor_hi, actor_lo): (u64, u64) = rs_resolve_player_uuid(box_val.state, pid)
     let was_iface: bool = false
+    let was_detector: bool = false
+    let broken_nu: u64 = 0u64
     if ctx.sneaking && ctx.has_target_block {
         if RsNodePool.find_at(box_val.state.world.nodes, ctx.target_dim, ctx.tx, ctx.ty, ctx.tz) is .Some(nid) {
-            let k: RsNodeKind = box_val.state.world.nodes.kinds[nid.to_u64()]
+            broken_nu = nid.to_u64()
+            let k: RsNodeKind = box_val.state.world.nodes.kinds[broken_nu]
             if k == RsNodeKind.Controller {
                 let _: bool = rhk_drain_controller_port_at(mut box_val.state.world, mut box_val.portbus, nid, ctx.target_dim, ctx.tx, ctx.ty, ctx.tz)
             } else if k == RsNodeKind.Interface {
                 was_iface = true
+            } else if k == RsNodeKind.Detector {
+                was_detector = true
             }
         }
     }
@@ -8574,6 +8717,15 @@ priv fn rhk_handle_wrench_action(
             let meta: u32 = if i < wres.dismantle.item_meta_ids.len() { wres.dismantle.item_meta_ids[i] } else { 0u32 }
             rhk_drop_preserved_item(mut box_val.state, ctx.target_dim, ctx.tx, ctx.ty, ctx.tz, wres.dismantle.items[i], meta, 0u64, 0u64)
             i += 1u64
+        }
+        if was_detector {
+            rhk_clear_detector_redstone(ctx.target_dim, ctx.tx, ctx.ty, ctx.tz)
+            if broken_nu < box_val.synced_detector_power.len() {
+                box_val.synced_detector_power[broken_nu] = 0u8
+            }
+            if broken_nu < box_val.synced_node_active.len() {
+                box_val.synced_node_active[broken_nu] = 0u8
+            }
         }
         marrow.WorldWrite.set_block(ctx.target_dim, ctx.tx, ctx.ty, ctx.tz, 0u32)
         RsWorld.rebuild_network_graph(mut box_val.state.world)
@@ -9326,6 +9478,7 @@ priv fn rhk_on_server_tick_body(
         }
     }
     let _: bool = rhk_flush_pending_drops(mut box_val.state)
+    rhk_sample_world_redstone(mut box_val.state)
     let pb_stats: RsPortBusTickStats = rs_step_portbus_io(mut box_val.state.world, mut box_val.portbus)
     if pb_stats.items_imported > 0i64
         || pb_stats.fluids_imported > 0i64
@@ -9347,6 +9500,7 @@ priv fn rhk_step_live_server_tick(
     rlh_step_server_tick_impl(mut st, false)
     if rhk_step_live_constructors_and_destructors(mut st) {
         rlh_flush_ext_storages(mut st)
+        rlh_refresh_detectors(mut st)
         RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
         rlh_sync_grid_from_storage(mut st)
         st.last_sync = RsSyncMsg {
@@ -13029,6 +13183,14 @@ priv fn rhk_on_block_place_body(
             if nu < box_val.synced_node_active.len() {
                 box_val.synced_node_active[nu] = 0u8
             }
+            if nu < box_val.synced_detector_power.len() {
+                box_val.synced_detector_power[nu] = 0u8
+            }
+            if rhk_node_needs_redstone_sample(box_val.state, nu) {
+                if rhk_sample_node_redstone(mut box_val.state, nu) && box_val.state.world.graph_enforced {
+                    RsWorld.rebuild_network_graph(mut box_val.state.world)
+                }
+            }
         }
         let _: u32 = rs_sync_portbus_endpoints(mut box_val.portbus, box_val.state.world)
         box_val.has_world = true
@@ -13170,6 +13332,8 @@ priv fn rhk_on_block_break_body(
         }
     }
     let was_iface: bool = false
+    let was_detector: bool = false
+    let broken_nu: u64 = 0u64
     if RsNodePool.find_at(box_val.state.world.nodes, dim, x, y, z) is .Some(nid) {
         if rhk_can_local_break_node(box_val.state, nid) {
             let owns_screen: bool = rhk_block_owns_active_screen(box_val.state, dim, x, y, z, nid)
@@ -13252,11 +13416,14 @@ priv fn rhk_on_block_break_body(
                 }
                 wi += 1u64
             }
-            let k: RsNodeKind = box_val.state.world.nodes.kinds[nid.to_u64()]
+            broken_nu = nid.to_u64()
+            let k: RsNodeKind = box_val.state.world.nodes.kinds[broken_nu]
             if k == RsNodeKind.Controller {
                 let _: bool = rhk_drain_controller_port_at(mut box_val.state.world, mut box_val.portbus, nid, dim, x, y, z)
             } else if k == RsNodeKind.Interface {
                 was_iface = true
+            } else if k == RsNodeKind.Detector {
+                was_detector = true
             }
         }
     }
@@ -13264,6 +13431,15 @@ priv fn rhk_on_block_break_body(
     if res.broken {
         if live.hook_id != 0u16 && !is_creative {
             marrow.Core.suppress_vanilla_drops()
+        }
+        if was_detector {
+            rhk_clear_detector_redstone(dim, x, y, z)
+            if broken_nu < box_val.synced_detector_power.len() {
+                box_val.synced_detector_power[broken_nu] = 0u8
+            }
+            if broken_nu < box_val.synced_node_active.len() {
+                box_val.synced_node_active[broken_nu] = 0u8
+            }
         }
         if was_iface {
             let _: bool = rhk_rescue_interface_port_at(mut box_val.state.world, dim, x, y, z)
@@ -14346,19 +14522,20 @@ priv fn rhk_on_chunk_load_body(
     rhk_chunk_track_add(mut box_val.loaded_chunks, dim, cx, cz)
     box_val.chunk_loads += 1u64
     rhk_invalidate_chunk_render_cache(mut box_val.render_cache, box_val.state.world.nodes, dim, cx, cz)
-    let limit: u64 = if box_val.synced_node_active.len() < box_val.state.world.nodes.alive.len() {
-        box_val.synced_node_active.len()
-    } else {
-        box_val.state.world.nodes.alive.len()
-    }
+    let nn: u64 = box_val.state.world.nodes.alive.len()
     let ni: u64 = 0u64
-    while ni < limit {
+    while ni < nn {
         if box_val.state.world.nodes.alive[ni]
             && box_val.state.world.nodes.dim[ni] == dim
             && rhk_chunk_coord(box_val.state.world.nodes.x[ni]) == cx
             && rhk_chunk_coord(box_val.state.world.nodes.z[ni]) == cz
         {
-            box_val.synced_node_active[ni] = 0u8
+            if ni < box_val.synced_node_active.len() {
+                box_val.synced_node_active[ni] = 0u8
+            }
+            if ni < box_val.synced_detector_power.len() {
+                box_val.synced_detector_power[ni] = 0u8
+            }
         }
         ni += 1u64
     }

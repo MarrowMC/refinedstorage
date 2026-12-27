@@ -2080,6 +2080,7 @@ priv struct RhcWorldWriteSpyCfg {
     pub last_tool_hash: u64
     pub last_tool_meta: u32
     pub last_roll_flags: u32
+    pub redstone_set_sided_calls: u64
 }
 
 priv layer RhcWorldWriteSpy(
@@ -2128,6 +2129,14 @@ priv layer RhcWorldWriteSpy(
         })
         provide { marrow.SimHost(s) } {
             marrow.WorldWrite.roll_block_loot(dim, x, y, z, state_id, player_id, tool_item_hash, tool_meta_id, flags, mut out)
+        }
+    }
+    fn redstone_set_sided(dim: i32, x: i32, y: i32, z: i32, weak: [u8; 6], strong: [u8; 6]) {
+        std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, ()>(cfg, |mut c: RhcWorldWriteSpyCfg| {
+            c.redstone_set_sided_calls += 1u64
+        })
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.redstone_set_sided(dim, x, y, z, weak, strong)
         }
     }
     ..
@@ -2254,6 +2263,7 @@ test "hooks_v2_constructor_live_place_block_fluid_drop_and_conservation" {
             last_tool_hash: 0u64
             last_tool_meta: 0u32
             last_roll_flags: 0u32
+            redstone_set_sided_calls: 0u64
         },
     )
     defer std.sync.Shared.release_mutex(move spy)
@@ -2446,6 +2456,7 @@ test "hooks_v2_destructor_live_break_loot_silk_fortune_pickup_fluid_and_atomic_f
             last_tool_hash: 0u64
             last_tool_meta: 0u32
             last_roll_flags: 0u32
+            redstone_set_sided_calls: 0u64
         },
     )
     defer std.sync.Shared.release_mutex(move spy)
@@ -2696,6 +2707,300 @@ test "hooks_v2_destructor_live_break_loot_silk_fortune_pickup_fluid_and_atomic_f
         marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 401u32)
         let _: u64 = on_server_tick()
         assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 401u32
+
+        on_shutdown()
+    }
+}
+
+test "hooks_v2_detector_live_redstone_emission_powered_state_and_clear" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let spy: std.sync.Shared<std.sync.Mutex<RhcWorldWriteSpyCfg>> = std.sync.Shared.new_mutex<RhcWorldWriteSpyCfg>(
+        RhcWorldWriteSpyCfg {
+            fail_place_block_as: false
+            fail_set_block_flags: false
+            roll_calls: 0u64
+            last_tool_hash: 0u64
+            last_tool_meta: 0u32
+            last_roll_flags: 0u32
+            redstone_set_sided_calls: 0u64
+        },
+    )
+    defer std.sync.Shared.release_mutex(move spy)
+
+    let iron_h: u64 = content.id_hash("minecraft", "iron_ingot")
+    let iron_k: resource.ResourceKey = rhc_item_key_for_hash(iron_h, 0u32)
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, 501u32, "refinedstorage:detector[facing=east,powered=false]", true, marrow.BLOCK_KNOWN, 1.9f32, no_boxes)
+    marrow.sim_register_block_state(sim, 502u32, "refinedstorage:detector[facing=east,powered=true]", false, marrow.BLOCK_KNOWN, 1.9f32, no_boxes)
+    marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, true)
+
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        on_init()
+
+        assert rhc_place_live(sim, 0i32, 64i32, 0i32, world_pool.FACE_UP, "creative_controller", 0u32, 0u32)
+        assert rhc_place_live(sim, 0i32, 64i32, 1i32, world_pool.FACE_NORTH, "1k_storage_block", 0u32, 0u32)
+        assert rhc_place_live(sim, 1i32, 64i32, 0i32, world_pool.FACE_WEST, "detector", 501u32, world_pool.FACE_EAST.to_u32() << 8u32)
+        marrow.WorldWrite.set_block(RHC_DIM, 1i32, 64i32, 0i32, 501u32)
+
+        // Unconnected detector (default Exact 0, empty key) must stay unpowered and emit 0.
+        assert rhc_place_live(sim, 10i32, 64i32, 0i32, world_pool.FACE_WEST, "detector", 501u32, world_pool.FACE_EAST.to_u32() << 8u32)
+        marrow.WorldWrite.set_block(RHC_DIM, 10i32, 64i32, 0i32, 501u32)
+
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.detectors[0u64] = Detector.new(DetectorMode.Above, 5i64, iron_k)
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 1. Below threshold: emits 0, powered=false; second tick performs zero redundant writes.
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        assert marrow.WorldRead.redstone_signal(RHC_DIM, 1i32, 64i32, 0i32, prim.FACE_NONE) == (0u8, 0u8)
+        assert marrow.WorldRead.redstone_signal(RHC_DIM, 10i32, 64i32, 0i32, prim.FACE_NONE) == (0u8, 0u8)
+        assert marrow.WorldRead.get_block(RHC_DIM, 1i32, 64i32, 0i32) == 501u32
+        assert marrow.WorldRead.get_block(RHC_DIM, 10i32, 64i32, 0i32) == 501u32
+        let calls_after_init: u64 = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, u64>(spy, |mut c: RhcWorldWriteSpyCfg| -> u64 {
+            c.redstone_set_sided_calls
+        })
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        let calls_after_idle: u64 = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, u64>(spy, |mut c: RhcWorldWriteSpyCfg| -> u64 {
+            c.redstone_set_sided_calls
+        })
+        assert calls_after_idle == calls_after_init
+
+        // 2. Above threshold (10 > 5): emits weak 15 on all 6 faces and flips powered=true.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, iron_k, 10i64, false) == 10i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        let f: u8 = 0u8
+        while f < world_pool.FACE_COUNT {
+            assert marrow.WorldRead.redstone_signal(RHC_DIM, 1i32, 64i32, 0i32, f) == (15u8, 0u8)
+            f += 1u8
+        }
+        assert marrow.WorldRead.get_block(RHC_DIM, 1i32, 64i32, 0i32) == 502u32
+        assert marrow.WorldRead.redstone_signal(RHC_DIM, 10i32, 64i32, 0i32, prim.FACE_NONE) == (0u8, 0u8)
+        let calls_after_on: u64 = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, u64>(spy, |mut c: RhcWorldWriteSpyCfg| -> u64 {
+            c.redstone_set_sided_calls
+        })
+        assert calls_after_on == calls_after_idle + 1u64
+
+        // Unchanged high tick: zero redundant writes.
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        let calls_after_on_idle: u64 = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, u64>(spy, |mut c: RhcWorldWriteSpyCfg| -> u64 {
+            c.redstone_set_sided_calls
+        })
+        assert calls_after_on_idle == calls_after_on
+
+        // 3. Drop back to 4 (<= 5): clears to 0 and powered=false.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.extract(mut bv.state.world.storage, iron_k, 6i64, true, false) == 6i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.redstone_signal(RHC_DIM, 1i32, 64i32, 0i32, prim.FACE_NONE) == (0u8, 0u8)
+        assert marrow.WorldRead.get_block(RHC_DIM, 1i32, 64i32, 0i32) == 501u32
+
+        // 4. Re-enable, simulate stale host state after chunk reload, verify resync, then break clears signal.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, iron_k, 6i64, false) == 6i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.redstone_signal(RHC_DIM, 1i32, 64i32, 0i32, prim.FACE_NONE) == (15u8, 0u8)
+
+        let zero: [u8; 6] = [0u8; 6]
+        marrow.WorldWrite.redstone_set_sided(RHC_DIM, 1i32, 64i32, 0i32, zero, zero)
+        marrow.WorldWrite.set_block(RHC_DIM, 1i32, 64i32, 0i32, 501u32)
+        let cev: marrow.EventContext = marrow.event_context_empty()
+        cev.hook_id = 23u16
+        cev.dim = RHC_DIM
+        cev.cx = 0i32
+        cev.cz = 0i32
+        marrow.sim_set_event_context(sim, cev)
+        assert on_chunk_load()
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.redstone_signal(RHC_DIM, 1i32, 64i32, 0i32, prim.FACE_NONE) == (15u8, 0u8)
+        assert marrow.WorldRead.get_block(RHC_DIM, 1i32, 64i32, 0i32) == 502u32
+
+        assert rhc_break(sim, 1i32, 64i32, 0i32)
+        assert marrow.WorldRead.redstone_signal(RHC_DIM, 1i32, 64i32, 0i32, prim.FACE_NONE) == (0u8, 0u8)
+
+        on_shutdown()
+    }
+}
+
+test "hooks_v2_redstone_mode_samples_world_neighbors_for_devices" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let iron_h: u64 = content.id_hash("minecraft", "iron_ingot")
+    let iron_k: resource.ResourceKey = rhc_item_key_for_hash(iron_h, 0u32)
+    marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, RHC_DIM, -1i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, -1i32, true)
+
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        on_init()
+
+        // Keep all nodes inside chunk (0, 0) around (4, 64, 4) for clean chunk-unload testing.
+        assert rhc_place_live(sim, 4i32, 64i32, 4i32, world_pool.FACE_UP, "creative_controller", 0u32, 0u32)
+        assert rhc_place_live(sim, 4i32, 64i32, 5i32, world_pool.FACE_NORTH, "1k_storage_block", 0u32, 0u32)
+        assert rhc_place_live(sim, 5i32, 64i32, 4i32, world_pool.FACE_WEST, "importer", 0u32, 0u32)
+        assert rhc_place_live(sim, 3i32, 64i32, 4i32, world_pool.FACE_EAST, "exporter", 0u32, 0u32)
+        assert rhc_place_live(sim, 4i32, 64i32, 3i32, world_pool.FACE_NORTH, "relay", 0u32, 0u32)
+        assert rhc_place_live(sim, 4i32, 64i32, 2i32, world_pool.FACE_NORTH, "grid", 0u32, 0u32)
+        assert rhc_place_live(sim, 4i32, 65i32, 4i32, world_pool.FACE_NORTH, "disk_interface", 0u32, 0u32)
+        assert rhc_place_live(sim, 4i32, 63i32, 4i32, world_pool.FACE_UP, "wireless_transmitter", 0u32, 0u32)
+        assert rhc_place_live(sim, 5i32, 64i32, 5i32, world_pool.FACE_EAST, "constructor", 10u32, world_pool.FACE_EAST.to_u32() << 8u32)
+
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let imp: u32 = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 4i32) ?? 0u32
+                let exp: u32 = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 3i32, 64i32, 4i32) ?? 0u32
+                let rel: u32 = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 4i32, 64i32, 3i32) ?? 0u32
+                let wtx: u32 = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 4i32, 63i32, 4i32) ?? 0u32
+                assert RsNodePool.set_redstone_mode(mut bv.state.world.nodes, imp, RedstoneMode.High)
+                assert RsNodePool.set_redstone_mode(mut bv.state.world.nodes, exp, RedstoneMode.Low)
+                assert RsNodePool.set_redstone_mode(mut bv.state.world.nodes, rel, RedstoneMode.High)
+                assert RsNodePool.set_redstone_mode(mut bv.state.world.nodes, wtx, RedstoneMode.High)
+                // Configure DiskInterface via disk_interface_redstone (High = 1) with 5 iron on input disk.
+                while bv.state.disk_interface_redstone.len() < 1u64 {
+                    bv.state.disk_interface_redstone.push(0u8)
+                }
+                bv.state.disk_interface_redstone[0u64] = redstone_mode_to_u8(RedstoneMode.High)
+                let d: storage.StorageDisk = storage.StorageDisk.item(99u64, 1u64, storage.DISK_ITEM_1K)
+                let _: storage.DiskInsertResult = storage.StorageDisk.insert(mut d, iron_k, 5i64, false)
+                let _: Option<storage.StorageDisk> = DiskManipulator.put_input(mut bv.state.phase2.manipulators[0u64], 0u64, move d)
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 1. No world redstone: High devices off, Low and Ignore devices on, downstream grid unpowered, DiskInterface idle.
+        let _: u64 = on_server_tick()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let imp: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 4i32) ?? 0u32).to_u64()
+                let exp: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 3i32, 64i32, 4i32) ?? 0u32).to_u64()
+                let rel: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 4i32, 64i32, 3i32) ?? 0u32).to_u64()
+                let grd: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 4i32, 64i32, 2i32) ?? 0u32).to_u64()
+                let con: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 5i32) ?? 0u32).to_u64()
+                assert !bv.state.world.nodes.active[imp]
+                assert bv.state.world.nodes.active[exp]
+                assert !bv.state.world.nodes.active[rel]
+                assert !bv.state.world.nodes.active[grd]
+                assert !bv.state.phase2.transmitters[0u64].active
+                assert bv.state.world.nodes.active[con]
+                assert storage.StorageNetwork.get(bv.state.world.storage, iron_k) == 0i64
+                assert !bv.state.world.nodes.graph_dirty
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 2. Directional check: neighbor at (6,64,4) emitting only EAST (away from importer at (5,64,4)) does not power it.
+        let away: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 15u8]
+        let zero: [u8; 6] = [0u8; 6]
+        marrow.WorldWrite.redstone_set_sided(RHC_DIM, 6i32, 64i32, 4i32, away, zero)
+        let _: u64 = on_server_tick()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let imp: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 4i32) ?? 0u32).to_u64()
+                assert !bv.state.world.nodes.redstone_powered[imp]
+                assert !bv.state.world.nodes.active[imp]
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 3. Power each device from an adjacent neighbor pointing into it.
+        let toward_west: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 15u8, 0u8]
+        marrow.WorldWrite.redstone_set_sided(RHC_DIM, 6i32, 64i32, 4i32, toward_west, zero)
+        marrow.WorldWrite.redstone_set(RHC_DIM, 2i32, 64i32, 4i32, 15u8)
+        marrow.WorldWrite.redstone_set(RHC_DIM, 3i32, 64i32, 3i32, 15u8)
+        marrow.WorldWrite.redstone_set(RHC_DIM, 4i32, 66i32, 4i32, 15u8)
+        marrow.WorldWrite.redstone_set(RHC_DIM, 4i32, 62i32, 4i32, 15u8)
+        marrow.WorldWrite.redstone_set(RHC_DIM, 6i32, 64i32, 5i32, 15u8)
+
+        let _: u64 = on_server_tick()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let imp: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 4i32) ?? 0u32).to_u64()
+                let exp: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 3i32, 64i32, 4i32) ?? 0u32).to_u64()
+                let rel: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 4i32, 64i32, 3i32) ?? 0u32).to_u64()
+                let grd: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 4i32, 64i32, 2i32) ?? 0u32).to_u64()
+                let con: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 5i32) ?? 0u32).to_u64()
+                assert bv.state.world.nodes.redstone_powered[imp]
+                assert bv.state.world.nodes.active[imp]
+                assert bv.state.world.nodes.redstone_powered[exp]
+                assert !bv.state.world.nodes.active[exp]
+                assert bv.state.world.nodes.active[rel]
+                assert bv.state.world.nodes.active[grd]
+                assert bv.state.phase2.transmitters[0u64].active
+                assert bv.state.world.nodes.active[con]
+                assert storage.StorageNetwork.get(bv.state.world.storage, iron_k) > 0i64
+                assert !bv.state.world.nodes.graph_dirty
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 4. Unloaded chunk keeps last sampled redstone_powered; reloading observes the cleared signal.
+        marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, false)
+        marrow.WorldWrite.redstone_set_sided(RHC_DIM, 6i32, 64i32, 4i32, zero, zero)
+        let _: u64 = on_server_tick()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let imp: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 4i32) ?? 0u32).to_u64()
+                assert bv.state.world.nodes.redstone_powered[imp]
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, true)
+        let _: u64 = on_server_tick()
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let imp: u64 = (RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 5i32, 64i32, 4i32) ?? 0u32).to_u64()
+                assert !bv.state.world.nodes.redstone_powered[imp]
+                assert !bv.state.world.nodes.active[imp]
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
 
         on_shutdown()
     }

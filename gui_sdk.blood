@@ -6332,19 +6332,49 @@ pub fn rs_gui_sdk_apply_action(
                 .DiskInterface => {
                     while st.disk_interface_redstone.len() <= st.selected_disk_interface_idx { st.disk_interface_redstone.push(0u8) }
                     st.disk_interface_redstone[st.selected_disk_interface_idx] = rm_u8
+                    if rlh_find_kind_payload_node(st.world.nodes, RsNodeKind.DiskInterface, st.selected_disk_interface_idx) is .Some(nid) {
+                        let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm)
+                    }
                     true
                 },
                 .StorageMonitor => {
                     while st.storage_monitor_redstone.len() <= st.selected_storage_monitor_idx { st.storage_monitor_redstone.push(0u8) }
                     st.storage_monitor_redstone[st.selected_storage_monitor_idx] = rm_u8
+                    if rlh_find_kind_payload_node(st.world.nodes, RsNodeKind.StorageMonitor, st.selected_storage_monitor_idx) is .Some(nid) {
+                        let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm)
+                    }
                     true
                 },
-                .Relay => { st.relay_state.redstone_mode = rm; true },
-                .ExternalStorage => { st.ext_storage_state.redstone_mode = rm; true },
-                .Constructor => { st.constructor_state.redstone_mode = rm; true },
-                .Destructor => { st.destructor_state.redstone_mode = rm; true },
-                .NetworkTransmitter => { st.network_tx_state.redstone_mode = rm; true },
-                .WirelessTransmitter => { st.wireless_tx_state.redstone_mode = rm; true },
+                .Relay => {
+                    st.relay_state.redstone_mode = rm
+                    if rlh_resolve_device_node(st, RsNodeKind.Relay) is .Some(nid) { let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm) }
+                    true
+                },
+                .ExternalStorage => {
+                    st.ext_storage_state.redstone_mode = rm
+                    if rlh_resolve_device_node(st, RsNodeKind.ExternalStorage) is .Some(nid) { let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm) }
+                    true
+                },
+                .Constructor => {
+                    st.constructor_state.redstone_mode = rm
+                    if rlh_resolve_device_node(st, RsNodeKind.Constructor) is .Some(nid) { let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm) }
+                    true
+                },
+                .Destructor => {
+                    st.destructor_state.redstone_mode = rm
+                    if rlh_resolve_device_node(st, RsNodeKind.Destructor) is .Some(nid) { let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm) }
+                    true
+                },
+                .NetworkTransmitter => {
+                    st.network_tx_state.redstone_mode = rm
+                    if rlh_resolve_device_node(st, RsNodeKind.NetworkTransmitter) is .Some(nid) { let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm) }
+                    true
+                },
+                .WirelessTransmitter => {
+                    st.wireless_tx_state.redstone_mode = rm
+                    if rlh_resolve_device_node(st, RsNodeKind.WirelessTransmitter) is .Some(nid) { let _: bool = RsNodePool.set_redstone_mode(mut st.world.nodes, nid, rm) }
+                    true
+                },
                 _ => changed,
             }
         },
