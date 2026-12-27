@@ -29,5 +29,6 @@ Mod {
         .WorldRenderInstanced,
         .ItemAction,
     ]
+    namespaces: ["refinedstorage", "refinedstorage_bi", "refinedstorage_h4"]
     deps: []
 }
