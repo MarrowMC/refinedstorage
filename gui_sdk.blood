@@ -5602,6 +5602,14 @@ priv fn rgs_set_ghost_filter(
                 let rk: resource.ResourceKey = rgs_filter_rk(mut st, key_bits, meta_id)
                 let changed: bool = st.constructor_state.filter_key != rk
                 st.constructor_state.filter_key = rk
+                let nopt: Option<u32> = rlh_resolve_device_node(st, RsNodeKind.Constructor)
+                if rlh_find_constructor_idx(st, nopt) is .Some(ci) {
+                    let clean: resource.ResourceKey = rds_sanitize_key(rk)
+                    st.phase2.constructors[ci].key = clean
+                    if st.phase2.constructors[ci].mode == ConstructorMode.PlaceBlock {
+                        st.phase2.constructors[ci].count = p2_place_count(clean)
+                    }
+                }
                 let sc: bool = rgs_set_session_ghost_slot(mut st, 0i32, key_bits, meta_id)
                 return changed || sc
             }
@@ -5636,7 +5644,19 @@ priv fn rgs_set_ghost_filter(
         },
         .Destructor => {
             if su < 9u64 {
-                return rgs_set_session_ghost_slot(mut st, filter_idx, key_bits, meta_id)
+                let sc: bool = rgs_set_session_ghost_slot(mut st, filter_idx, key_bits, meta_id)
+                let pc: bool = false
+                if su == 0u64 {
+                    let rk: resource.ResourceKey = rds_sanitize_key(rgs_filter_rk(mut st, key_bits, meta_id))
+                    let nopt: Option<u32> = rlh_resolve_device_node(st, RsNodeKind.Destructor)
+                    if rlh_find_destructor_idx(st, nopt) is .Some(di) {
+                        if st.phase2.destructors[di].key != rk {
+                            st.phase2.destructors[di].key = rk
+                            pc = true
+                        }
+                    }
+                }
+                return sc || pc
             }
             false
         },
@@ -6615,25 +6635,59 @@ pub fn rs_gui_sdk_apply_action(
                     if act.slot == 1i32 {
                         st.constructor_state.scheduling_mode = rgs_sched_to_enum(act.sub)
                     } else if act.slot == 2i32 {
-                        st.constructor_state.drop_items = act.sub != 0u8
+                        let drop_on: bool = act.sub != 0u8
+                        st.constructor_state.drop_items = drop_on
+                        st.constructor_state.action_mode = if drop_on {
+                            RsConstructorActionMode.DropItem
+                        } else if resource.key_kind(st.constructor_state.filter_key) is .Some(resource.ResourceKind.Fluid) {
+                            RsConstructorActionMode.PlaceFluid
+                        } else {
+                            RsConstructorActionMode.PlaceBlock
+                        }
                     } else {
                         st.constructor_state.action_mode = match st.constructor_state.action_mode {
                             .PlaceBlock => RsConstructorActionMode.PlaceFluid,
                             .PlaceFluid => RsConstructorActionMode.DropItem,
                             .DropItem => RsConstructorActionMode.PlaceBlock,
                         }
+                        st.constructor_state.drop_items = st.constructor_state.action_mode == RsConstructorActionMode.DropItem
+                    }
+                    let nopt: Option<u32> = rlh_resolve_device_node(st, RsNodeKind.Constructor)
+                    if rlh_find_constructor_idx(st, nopt) is .Some(ci) {
+                        let is_drop: bool = st.constructor_state.drop_items || st.constructor_state.action_mode == RsConstructorActionMode.DropItem
+                        st.phase2.constructors[ci].mode = if is_drop { ConstructorMode.DropItem } else { ConstructorMode.PlaceBlock }
+                        if is_drop {
+                            let has_stack: bool = match nopt {
+                                .Some(nid) => st.world.nodes.upgrades[nid.to_u64()].stack,
+                                .None => false,
+                            }
+                            st.phase2.constructors[ci].count = if has_stack { 64i64 } else { 1i64 }
+                        } else {
+                            st.phase2.constructors[ci].count = p2_place_count(st.phase2.constructors[ci].key)
+                        }
                     }
                     true
                 },
                 .Destructor => {
                     if act.slot == 1i32 {
-                        st.destructor_state.pickup_items = act.sub != 0u8
+                        let pick_on: bool = act.sub != 0u8
+                        st.destructor_state.pickup_items = pick_on
+                        st.destructor_state.action_mode = if pick_on {
+                            RsDestructorActionMode.PickupItem
+                        } else {
+                            RsDestructorActionMode.BreakBlock
+                        }
                     } else {
                         st.destructor_state.action_mode = match st.destructor_state.action_mode {
                             .BreakBlock => RsDestructorActionMode.BreakFluid,
                             .BreakFluid => RsDestructorActionMode.PickupItem,
                             .PickupItem => RsDestructorActionMode.BreakBlock,
                         }
+                        st.destructor_state.pickup_items = st.destructor_state.action_mode == RsDestructorActionMode.PickupItem
+                    }
+                    let nopt: Option<u32> = rlh_resolve_device_node(st, RsNodeKind.Destructor)
+                    if rlh_find_destructor_idx(st, nopt) is .Some(di) {
+                        st.phase2.destructors[di].pickup_items = st.destructor_state.pickup_items
                     }
                     true
                 },

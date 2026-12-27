@@ -1811,8 +1811,8 @@ pub fn rs_constructor_apply(
     }
     if plan.mode == ConstructorMode.PlaceBlock {
         plan.count = p2_place_count(plan.key)
-    } else if plan.count < 0i64 {
-        plan.count = 0i64
+    } else {
+        plan.count = if up.stack { 64i64 } else { 1i64 }
     }
     plan.autocraft = up.autocraft
     st.energy_drain = CONSTRUCTOR_BASE_ENERGY + UpgradeSet.energy_usage(up)

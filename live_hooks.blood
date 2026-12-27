@@ -2096,42 +2096,119 @@ priv fn rlh_resolve_device_node(st: RsLiveState, kind: RsNodeKind) -> Option<u32
     Option<u32>.None
 }
 
-priv fn rlh_find_constructor_idx(st: RsLiveState, node_opt: Option<u32>) -> Option<u64> {
-    if node_opt is .Some(nid) {
-        let nu: u64 = nid.to_u64()
-        let dim: i32 = st.world.nodes.dim[nu]
-        let bx: i32 = st.world.nodes.x[nu]
-        let by: i32 = st.world.nodes.y[nu]
-        let bz: i32 = st.world.nodes.z[nu]
-        let i: u64 = 0u64
-        while i < st.phase2.constructors.len() {
-            let p: ConstructorPlan = st.phase2.constructors[i]
-            if p.dim == dim && p.x == bx && p.y == by && p.z == bz {
-                return .Some(i)
+priv fn rlh_find_constructor_at(st: RsLiveState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.phase2.constructors.len() {
+        let p: ConstructorPlan = st.phase2.constructors[i]
+        if p.dim == dim && p.x == x && p.y == y && p.z == z {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn rlh_find_destructor_at(st: RsLiveState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.phase2.destructors.len() {
+        let p: DestructorPlan = st.phase2.destructors[i]
+        if p.dim == dim && p.x == x && p.y == y && p.z == z {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn rlh_remove_constructor_at(mut st: RsLiveState, dim: i32, x: i32, y: i32, z: i32) {
+    let i: u64 = 0u64
+    while i < st.phase2.constructors.len() {
+        let p: ConstructorPlan = st.phase2.constructors[i]
+        if p.dim == dim && p.x == x && p.y == y && p.z == z {
+            let j: u64 = i
+            let last: u64 = st.phase2.constructors.len() - 1u64
+            while j < last {
+                st.phase2.constructors[j] = st.phase2.constructors[j + 1u64]
+                j += 1u64
             }
+            let _: Result<ConstructorPlan, NotFound> = try st.phase2.constructors.pop()
+        } else {
             i += 1u64
         }
     }
-    if st.phase2.constructors.len() > 0u64 { .Some(0u64) } else { .None }
+}
+
+priv fn rlh_remove_destructor_at(mut st: RsLiveState, dim: i32, x: i32, y: i32, z: i32) {
+    let i: u64 = 0u64
+    while i < st.phase2.destructors.len() {
+        let p: DestructorPlan = st.phase2.destructors[i]
+        if p.dim == dim && p.x == x && p.y == y && p.z == z {
+            let j: u64 = i
+            let last: u64 = st.phase2.destructors.len() - 1u64
+            while j < last {
+                st.phase2.destructors[j] = st.phase2.destructors[j + 1u64]
+                j += 1u64
+            }
+            let _: Result<DestructorPlan, NotFound> = try st.phase2.destructors.pop()
+            if i < st.destructor_inputs.len() {
+                let k: u64 = i
+                let ilast: u64 = st.destructor_inputs.len() - 1u64
+                while k < ilast {
+                    st.destructor_inputs[k] = st.destructor_inputs[k + 1u64]
+                    k += 1u64
+                }
+                let _: Result<resource.ResourceStack, NotFound> = try st.destructor_inputs.pop()
+            }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+priv fn rlh_sync_ctor_dtor_facing(mut st: RsLiveState, dim: i32, x: i32, y: i32, z: i32, face: u8) {
+    let .Some(bf) = BlockFacing.from_u8(face) else {
+        return
+    }
+    if rlh_find_constructor_at(st, dim, x, y, z) is .Some(ci) {
+        st.phase2.constructors[ci].facing = bf
+    }
+    if rlh_find_destructor_at(st, dim, x, y, z) is .Some(di) {
+        st.phase2.destructors[di].facing = bf
+    }
+}
+
+priv fn rlh_find_constructor_idx(st: RsLiveState, node_opt: Option<u32>) -> Option<u64> {
+    let .Some(nid) = node_opt else {
+        return .None
+    }
+    let nu: u64 = nid.to_u64()
+    if nu >= st.world.nodes.alive.len() || !st.world.nodes.alive[nu] {
+        return .None
+    }
+    rlh_find_constructor_at(
+        st,
+        st.world.nodes.dim[nu],
+        st.world.nodes.x[nu],
+        st.world.nodes.y[nu],
+        st.world.nodes.z[nu],
+    )
 }
 
 priv fn rlh_find_destructor_idx(st: RsLiveState, node_opt: Option<u32>) -> Option<u64> {
-    if node_opt is .Some(nid) {
-        let nu: u64 = nid.to_u64()
-        let dim: i32 = st.world.nodes.dim[nu]
-        let bx: i32 = st.world.nodes.x[nu]
-        let by: i32 = st.world.nodes.y[nu]
-        let bz: i32 = st.world.nodes.z[nu]
-        let i: u64 = 0u64
-        while i < st.phase2.destructors.len() {
-            let p: DestructorPlan = st.phase2.destructors[i]
-            if p.dim == dim && p.x == bx && p.y == by && p.z == bz {
-                return .Some(i)
-            }
-            i += 1u64
-        }
+    let .Some(nid) = node_opt else {
+        return .None
     }
-    if st.phase2.destructors.len() > 0u64 { .Some(0u64) } else { .None }
+    let nu: u64 = nid.to_u64()
+    if nu >= st.world.nodes.alive.len() || !st.world.nodes.alive[nu] {
+        return .None
+    }
+    rlh_find_destructor_at(
+        st,
+        st.world.nodes.dim[nu],
+        st.world.nodes.x[nu],
+        st.world.nodes.y[nu],
+        st.world.nodes.z[nu],
+    )
 }
 
 priv fn rlh_sync_device_to_state(st: RsLiveState, mut db: RsDeviceBinding) {
@@ -2191,7 +2268,20 @@ priv fn rlh_refresh_device_from_world(mut st: RsLiveState, mut db: RsDeviceBindi
                     let p: ConstructorPlan = st.phase2.constructors[ci]
                     cs.filter_key = p.key
                     cs.drop_items = p.mode == ConstructorMode.DropItem
-                    cs.action_mode = if cs.drop_items { RsConstructorActionMode.DropItem } else { RsConstructorActionMode.PlaceBlock }
+                    cs.action_mode = if cs.drop_items {
+                        RsConstructorActionMode.DropItem
+                    } else if resource.key_kind(p.key) is .Some(resource.ResourceKind.Fluid) {
+                        RsConstructorActionMode.PlaceFluid
+                    } else {
+                        RsConstructorActionMode.PlaceBlock
+                    }
+                    if resource.key_is_valid(p.key) {
+                        let _: bool = storage.ContainerSession.set_slot(
+                            mut db.session,
+                            0u16,
+                            storage.SlotStack.new(p.key.bits, 1i32, 64i32, resource.key_meta_hash(p.key)),
+                        )
+                    }
                 }
                 st.constructor_state = cs
             } else if nopt is .Some(nid) {
@@ -2211,7 +2301,20 @@ priv fn rlh_refresh_device_from_world(mut st: RsLiveState, mut db: RsDeviceBindi
                 if rlh_find_destructor_idx(st, nopt) is .Some(di) {
                     let p: DestructorPlan = st.phase2.destructors[di]
                     ds.pickup_items = p.pickup_items
-                    ds.action_mode = if p.pickup_items { RsDestructorActionMode.PickupItem } else { RsDestructorActionMode.BreakBlock }
+                    ds.action_mode = if p.pickup_items {
+                        RsDestructorActionMode.PickupItem
+                    } else if resource.key_kind(p.key) is .Some(resource.ResourceKind.Fluid) {
+                        RsDestructorActionMode.BreakFluid
+                    } else {
+                        RsDestructorActionMode.BreakBlock
+                    }
+                    if resource.key_is_valid(p.key) {
+                        let _: bool = storage.ContainerSession.set_slot(
+                            mut db.session,
+                            0u16,
+                            storage.SlotStack.new(p.key.bits, 1i32, 64i32, resource.key_meta_hash(p.key)),
+                        )
+                    }
                 }
                 st.destructor_state = ds
             } else if nopt is .Some(nid) {
@@ -3665,6 +3768,10 @@ priv fn rlh_find_switcher_at(switchers: [Switcher], dim: i32, x: i32, y: i32, z:
 }
 
 priv fn rlh_step_phase2(mut st: RsLiveState) {
+    rlh_step_phase2_impl(mut st, true)
+}
+
+priv fn rlh_step_phase2_impl(mut st: RsLiveState, step_offline_ctor_dtor: bool) {
     let powered: bool = st.phase2_powered
 
     // 1. Disk Manipulators (before monitors and detectors so they observe updated counts).
@@ -3719,9 +3826,11 @@ priv fn rlh_step_phase2(mut st: RsLiveState) {
         dmi += 1u64
     }
 
-    // 2. Constructors: extract planned stacks from storage and emit fulfilled plans.
+    // 2. Constructors: extract planned stacks from storage and emit fulfilled plans (offline mode).
+    // Live host ticks execute world placement/drops directly in `hooks.blood` so blocked targets
+    // never extract or void items.
     let ci: u64 = 0u64
-    while ci < st.phase2.constructors.len() {
+    while step_offline_ctor_dtor && ci < st.phase2.constructors.len() {
         if powered {
             let plan: ConstructorPlan = st.phase2.constructors[ci]
             if ConstructorPlan.is_valid(plan) {
@@ -3785,9 +3894,9 @@ priv fn rlh_step_phase2(mut st: RsLiveState) {
         ci += 1u64
     }
 
-    // 3. Destructors: consume matching `destructor_inputs[di]` into storage (mass-conserving).
+    // 3. Destructors: consume matching `destructor_inputs[di]` into storage (offline mode).
     let di: u64 = 0u64
-    while di < st.phase2.destructors.len() {
+    while step_offline_ctor_dtor && di < st.phase2.destructors.len() {
         if powered && di < st.destructor_inputs.len() {
             let plan: DestructorPlan = st.phase2.destructors[di]
             let src: resource.ResourceStack = st.destructor_inputs[di]
@@ -3936,6 +4045,10 @@ priv fn rlh_step_phase2(mut st: RsLiveState) {
 ///    storage monitors, detectors, wireless transmitters, and network links).
 /// 6. Refresh Disk Drive LEDs, sync `grid` from storage deltas, and refresh `last_sync`.
 pub fn step_rs_server_tick(mut st: RsLiveState) {
+    rlh_step_server_tick_impl(mut st, true)
+}
+
+priv fn rlh_step_server_tick_impl(mut st: RsLiveState, step_offline_ctor_dtor: bool) {
     st.world.tick += 1u64
     st.last_io_moved = 0i64
     st.last_craft_steps = 0u32
@@ -3962,7 +4075,7 @@ pub fn step_rs_server_tick(mut st: RsLiveState) {
         st.last_craft_steps = RsWorld.step_autocrafts(mut st.world)
     }
 
-    rlh_step_phase2(mut st)
+    rlh_step_phase2_impl(mut st, step_offline_ctor_dtor)
     rlh_flush_ext_storages(mut st)
     RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
     rlh_sync_grid_from_storage(mut st)
@@ -6512,8 +6625,15 @@ priv fn rlh_block_place_inner(
         let _: u32 = RsNodePool.add_simple_node(mut st.world.nodes, RsNodeKind.NetworkReceiver, dim, x, y, z, col)
     } else if base_id == RS_CONSTRUCTOR {
         let _: u32 = RsNodePool.add_simple_node(mut st.world.nodes, RsNodeKind.Constructor, dim, x, y, z, col)
+        rlh_remove_constructor_at(mut st, dim, x, y, z)
+        st.phase2.constructors.push(ConstructorPlan.new_place(dim, x, y, z, BlockFacing.North, resource.key_empty()))
     } else if base_id == RS_DESTRUCTOR {
         let _: u32 = RsNodePool.add_simple_node(mut st.world.nodes, RsNodeKind.Destructor, dim, x, y, z, col)
+        rlh_remove_destructor_at(mut st, dim, x, y, z)
+        st.phase2.destructors.push(DestructorPlan.new_break(dim, x, y, z, BlockFacing.North, resource.key_empty(), false, 0u8))
+        while st.destructor_inputs.len() < st.phase2.destructors.len() {
+            st.destructor_inputs.push(resource.stack_empty())
+        }
     } else if base_id == RS_NETWORK_MONITOR {
         let _: u32 = RsNodePool.add_simple_node(mut st.world.nodes, RsNodeKind.NetworkMonitor, dim, x, y, z, col)
     } else if base_id == RS_PORTABLE_GRID || base_id == RS_CREATIVE_PORTABLE_GRID {
@@ -7089,6 +7209,12 @@ pub fn rs_handle_block_break_by(
             if pi < st.phase2.transmitters.len() {
                 st.phase2.transmitters[pi].active = false
             }
+        },
+        .Constructor => {
+            rlh_remove_constructor_at(mut st, dim, x, y, z)
+        },
+        .Destructor => {
+            rlh_remove_destructor_at(mut st, dim, x, y, z)
         },
         _ => {},
     }
@@ -9070,6 +9196,7 @@ pub fn rs_wrench_rotate(
         st.world.nodes.facings.push(world_pool.FACE_NORTH)
     }
     st.world.nodes.facings[nu] = next
+    rlh_sync_ctor_dtor_facing(mut st, dim, x, y, z, next)
     let _: u8 = RsNodePool.update_neighbor_masks(mut st.world.nodes, dim, x, y, z)
     .Some(next)
 }

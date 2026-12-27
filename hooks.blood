@@ -2626,6 +2626,7 @@ priv fn rhk_place_block_checked(
         if RsNodePool.find_at(st.world.nodes, dim, x, y, z) is .Some(nid) {
             let _: bool = RsNodePool.set_node_facing(mut st.world.nodes, nid, face)
         }
+        rlh_sync_ctor_dtor_facing(mut st, dim, x, y, z, face)
     }
     RsWorld.rebuild_network_graph(mut st.world)
     marrow.WorldWrite.mark_section_dirty(dim, rhk_chunk_coord(x), rhk_chunk_coord(y), rhk_chunk_coord(z))
@@ -9333,10 +9334,843 @@ priv fn rhk_on_server_tick_body(
     {
         rhk_sync_portbus_raw_meta(mut box_val)
     }
-    let next_tick: u64 = rs_hooks_server_tick(mut box_val.state)
+    let next_tick: u64 = rhk_step_live_server_tick(mut box_val.state)
     rhk_sync_active_block_states(mut box_val)
     box_val.dirty = true
     next_tick
+}
+
+priv fn rhk_step_live_server_tick(
+    mut st: RsLiveState,
+) -> u64 needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let _host_tick: u64 = marrow.Core.tick()
+    rlh_step_server_tick_impl(mut st, false)
+    if rhk_step_live_constructors_and_destructors(mut st) {
+        rlh_flush_ext_storages(mut st)
+        RsNodePool.update_all_drive_leds(mut st.world.nodes, st.world.storage, st.world.network_active)
+        rlh_sync_grid_from_storage(mut st)
+        st.last_sync = RsSyncMsg {
+            tick: st.world.tick
+            energy_drain: st.world.total_energy_drain
+            node_count: RsNodePool.node_count(st.world.nodes)
+            status_word: pack_sync_status(st.world.network_active, RsWorld.running_task_count(st.world))
+        }
+    }
+    marrow.Save.mark_dirty()
+    if st.world.tick % 20u64 == 0u64 {
+        let pkt: [u8; 24] = [0u8; 24]
+        if encode_sync_msg(st.last_sync, mut pkt) {
+            let (dim, cx, cz): (i32, i32, i32) = rhk_primary_controller_chunk(st)
+            let _: bool = marrow.Net.send_tracking(dim, cx, cz, marrow.channel_hash(RS_CHANNEL_SYNC), pkt)
+        }
+    }
+    st.world.tick
+}
+
+priv fn rhk_register_raw_fluid_meta(mut meta: RsGridMetaTable, raw_hash: u64) {
+    if raw_hash == 0u64 || RsGridMetaTable.resolve_key_by_hash(meta, raw_hash).is_some() {
+        return
+    }
+    let ck: content.CanonicalKey = content.CanonicalKey.new(content.RES_KIND_FLUID, raw_hash)
+    let .Some(base_bits) = content.canonical_to_resource_key_bits(ck, 0u32) else {
+        return
+    }
+    if RsGridMetaTable.resolve_key_by_bits(meta, base_bits).is_some() {
+        return
+    }
+    let no_tags: [str; 0] = []
+    let _: u32 = RsGridMetaTable.upsert(mut meta, ck, "", "", "", no_tags, "")
+}
+
+priv fn rhk_resolve_raw_resource_hash(meta: RsGridMetaTable, key: resource.ResourceKey) -> u64 {
+    if !resource.key_is_valid(key) {
+        return 0u64
+    }
+    let base_bits: u64 = resource.key_base(key).bits
+    if RsGridMetaTable.resolve_key_by_bits(meta, base_bits) is .Some(ck) {
+        if ck.id_hash != 0u64 {
+            return ck.id_hash
+        }
+    }
+    if resource.key_kind(key) is .Some(resource.ResourceKind.Item) {
+        if rs_block_from_id28(resource.key_id(key)) is .Some((bid, col)) {
+            let bck: content.CanonicalKey = rs_canonical_block_item_key(bid, col)
+            if bck.id_hash != 0u64 {
+                return bck.id_hash
+            }
+        }
+        if rs_disk_item_id_from_key(key) is .Some(did) {
+            let dck: content.CanonicalKey = rs_canonical_item_key(did)
+            if dck.id_hash != 0u64 {
+                return dck.id_hash
+            }
+        }
+    }
+    0u64
+}
+
+priv fn rhk_raw_item_to_key_checked(
+    meta: RsGridMetaTable,
+    raw_hash: u64,
+    meta_id: u32,
+) -> Option<resource.ResourceKey> {
+    if raw_hash == 0u64 || meta_id == storage.META_ID_INVALID {
+        return .None
+    }
+    let ck: content.CanonicalKey = content.CanonicalKey.new(content.RES_KIND_ITEM, raw_hash)
+    let .Some(base_bits) = content.canonical_to_resource_key_bits(ck, 0u32) else {
+        return .None
+    }
+    if RsGridMetaTable.resolve_key_by_bits(meta, base_bits) is .Some(existing) {
+        if existing.id_hash != raw_hash {
+            return .None
+        }
+    }
+    let .Some(bits) = content.canonical_to_resource_key_bits(ck, meta_id) else {
+        return .None
+    }
+    let rk: resource.ResourceKey = resource.key_from_bits(bits)
+    if resource.key_is_valid(rk) { .Some(rk) } else { .None }
+}
+
+priv fn rhk_raw_fluid_to_key_checked(
+    meta: RsGridMetaTable,
+    raw_hash: u64,
+) -> Option<resource.ResourceKey> {
+    if raw_hash == 0u64 {
+        return .None
+    }
+    let ck: content.CanonicalKey = content.CanonicalKey.new(content.RES_KIND_FLUID, raw_hash)
+    let .Some(base_bits) = content.canonical_to_resource_key_bits(ck, 0u32) else {
+        return .None
+    }
+    if RsGridMetaTable.resolve_key_by_bits(meta, base_bits) is .Some(existing) {
+        if existing.id_hash != raw_hash {
+            return .None
+        }
+    }
+    let rk: resource.ResourceKey = resource.key_from_bits(base_bits)
+    if resource.key_is_valid(rk) { .Some(rk) } else { .None }
+}
+
+priv fn rhk_query_block_facts(state_id: u32) -> marrow.BlockFacts needs { marrow.WorldRead } {
+    let states: [u32; 1] = [state_id]
+    let out: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    let n: u32 = marrow.WorldRead.block_facts(states, mut out)
+    if n == 0u32 { marrow.block_facts_empty() } else { out[0u64] }
+}
+
+priv fn rhk_block_is_replaceable(state_id: u32) -> bool needs { marrow.WorldRead } {
+    if state_id == 0u32 {
+        return true
+    }
+    if state_id == marrow.BLOCK_UNLOADED {
+        return false
+    }
+    let bf: marrow.BlockFacts = rhk_query_block_facts(state_id)
+    if (bf.flags & marrow.BLOCK_KNOWN) == 0u32 {
+        return false
+    }
+    (bf.flags & (marrow.BLOCK_AIR | marrow.BLOCK_REPLACEABLE)) != 0u32
+}
+
+priv fn rhk_block_allows_item_drop(state_id: u32) -> bool needs { marrow.WorldRead } {
+    if state_id == 0u32 {
+        return true
+    }
+    if state_id == marrow.BLOCK_UNLOADED {
+        return false
+    }
+    let bf: marrow.BlockFacts = rhk_query_block_facts(state_id)
+    if (bf.flags & marrow.BLOCK_KNOWN) == 0u32 {
+        return false
+    }
+    if (bf.flags & (marrow.BLOCK_AIR | marrow.BLOCK_REPLACEABLE)) != 0u32 {
+        return true
+    }
+    !((bf.flags & marrow.BLOCK_FULL_CUBE) != 0u32 && bf.box_count > 0u32)
+}
+
+priv fn rhk_offset_pos_checked(x: i32, y: i32, z: i32, facing: BlockFacing) -> Option<(i32, i32, i32)> {
+    let (dx, dy, dz): (i32, i32, i32) = facing_offset(facing)
+    let nx: i64 = x.to_i64() + dx.to_i64()
+    let ny: i64 = y.to_i64() + dy.to_i64()
+    let nz: i64 = z.to_i64() + dz.to_i64()
+    let lo: i64 = -2147483648i64
+    let hi: i64 = 2147483647i64
+    if nx < lo || nx > hi || ny < lo || ny > hi || nz < lo || nz > hi {
+        return .None
+    }
+    .Some((nx.to_i32(), ny.to_i32(), nz.to_i32()))
+}
+
+priv fn rhk_ctor_dtor_node_ready(
+    st: RsLiveState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    kind: RsNodeKind,
+    fallback_facing: BlockFacing,
+) -> Option<(BlockFacing, UpgradeSet)> {
+    let .Some(nid) = RsNodePool.find_at(st.world.nodes, dim, x, y, z) else {
+        return .None
+    }
+    let nu: u64 = nid.to_u64()
+    if nu >= st.world.nodes.alive.len()
+        || !st.world.nodes.alive[nu]
+        || st.world.nodes.kinds[nu] != kind
+        || !st.world.nodes.active[nu]
+        || !RsNodePool.node_is_enabled(st.world.nodes, nid)
+    {
+        return .None
+    }
+    if st.world.graph_enforced && !RsNetworkGraph.node_is_powered(st.world.graph, nid) {
+        return .None
+    }
+    let facing: BlockFacing = if nu < st.world.nodes.facings.len() {
+        BlockFacing.from_u8(st.world.nodes.facings[nu]) ?? fallback_facing
+    } else {
+        fallback_facing
+    }
+    let up: UpgradeSet = if nu < st.world.nodes.upgrades.len() {
+        st.world.nodes.upgrades[nu]
+    } else {
+        UpgradeSet.empty()
+    }
+    .Some((facing, up))
+}
+
+priv fn rhk_refund_extracted(
+    mut st: RsLiveState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    key: resource.ResourceKey,
+    amount: i64,
+) needs { marrow.WorldWrite } {
+    if amount <= 0i64 || !resource.key_is_valid(key) {
+        return
+    }
+    let acc: i64 = storage.StorageNetwork.insert(mut st.world.storage, key, amount, false)
+    rlh_flush_ext_storages(mut st)
+    if acc < amount && resource.key_kind(key) is .Some(resource.ResourceKind.Item) {
+        let _: bool = rhk_emit_or_queue_drop(mut st, dim, x, y, z, key, amount - acc, 0u64, 0u64)
+    }
+}
+
+priv fn rhk_maybe_request_ctor_autocraft(
+    mut st: RsLiveState,
+    plan: ConstructorPlan,
+    node_autocraft: bool,
+    shortfall: i64,
+) {
+    if shortfall <= 0i64 || !(plan.autocraft || node_autocraft) {
+        return
+    }
+    if has_active_task_for(st.world, plan.key.bits) {
+        return
+    }
+    let cplan: craft.CraftPlan = RsWorld.request_autocraft(
+        mut st.world,
+        plan.key,
+        shortfall,
+        craft.DEFAULT_MAX_STEPS,
+    )
+    if cplan.ok {
+        let _: Option<u32> = RsWorld.start_autocraft(mut st.world, cplan)
+    }
+}
+
+priv fn rhk_push_ctor_delta(mut st: RsLiveState, plan: ConstructorPlan, taken: i64, ci: u64) {
+    rlh_push_delta(mut st, StorageDelta {
+        tick: st.world.tick
+        kind: StorageDeltaKind.Constructor
+        dim: plan.dim
+        x: plan.x
+        y: plan.y
+        z: plan.z
+        key_bits: plan.key.bits
+        delta: -taken
+        target_idx: ci.to_u32()
+    })
+}
+
+priv fn rhk_step_live_constructor(
+    mut st: RsLiveState,
+    ci: u64,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let plan: ConstructorPlan = st.phase2.constructors[ci]
+    if !ConstructorPlan.is_valid(plan) {
+        return false
+    }
+    let .Some((facing, up)) = rhk_ctor_dtor_node_ready(
+        st, plan.dim, plan.x, plan.y, plan.z, RsNodeKind.Constructor, plan.facing,
+    ) else {
+        return false
+    }
+    if st.phase2.constructors[ci].facing != facing {
+        st.phase2.constructors[ci].facing = facing
+    }
+    let .Some((tx, ty, tz)) = rhk_offset_pos_checked(plan.x, plan.y, plan.z, facing) else {
+        return false
+    }
+    if !marrow.WorldRead.is_loaded(plan.dim, rhk_chunk_coord(tx), rhk_chunk_coord(tz)) {
+        return false
+    }
+    match plan.mode {
+        .PlaceBlock => {
+            match resource.key_kind(plan.key) {
+                .Some(resource.ResourceKind.Fluid) => {
+                    let fluid_hash: u64 = rhk_resolve_raw_resource_hash(st.grid.meta, plan.key)
+                    if fluid_hash == 0u64 {
+                        return false
+                    }
+                    let want: i64 = resource.FLUID_UNITS_PER_BUCKET
+                    if rlh_simulate_extract_confirmed(mut st, plan.key, want, true) < want {
+                        return false
+                    }
+                    if marrow.WorldWrite.fluid_place_block(plan.dim, tx, ty, tz, fluid_hash, marrow.FLUID_PLACE_SIMULATE)
+                        == marrow.FLUID_PLACE_FAILED
+                    {
+                        return false
+                    }
+                    let taken: i64 = rlh_extract_confirmed(mut st, plan.key, want, true)
+                    if taken < want {
+                        if taken > 0i64 {
+                            rhk_refund_extracted(mut st, plan.dim, plan.x, plan.y, plan.z, plan.key, taken)
+                        }
+                        return false
+                    }
+                    let res: u8 = marrow.WorldWrite.fluid_place_block(plan.dim, tx, ty, tz, fluid_hash, 0u32)
+                    if res == marrow.FLUID_PLACE_FAILED {
+                        rhk_refund_extracted(mut st, plan.dim, plan.x, plan.y, plan.z, plan.key, taken)
+                        return false
+                    }
+                    rhk_push_ctor_delta(mut st, plan, taken, ci)
+                    true
+                },
+                .Some(resource.ResourceKind.Item) => {
+                    // Fail closed on component-bearing items: place_block_as and spawn_entity_nbt_now
+                    // do not accept an interned meta_id, so placing them would strip their components.
+                    if resource.key_meta_hash(plan.key) != 0u32 {
+                        return false
+                    }
+                    let item_hash: u64 = rhk_resolve_raw_resource_hash(st.grid.meta, plan.key)
+                    if item_hash == 0u64 {
+                        return false
+                    }
+                    let cur_sid: u32 = marrow.WorldRead.get_block(plan.dim, tx, ty, tz)
+                    if !rhk_block_is_replaceable(cur_sid) {
+                        return false
+                    }
+                    if item_hash == content.id_hash("minecraft", "firework_rocket") {
+                        if rlh_simulate_extract_confirmed(mut st, plan.key, 1i64, true) < 1i64 {
+                            rhk_maybe_request_ctor_autocraft(mut st, plan, up.autocraft, 1i64)
+                            return false
+                        }
+                        let taken: i64 = rlh_extract_confirmed(mut st, plan.key, 1i64, true)
+                        if taken != 1i64 {
+                            if taken > 0i64 {
+                                rhk_refund_extracted(mut st, plan.dim, plan.x, plan.y, plan.z, plan.key, taken)
+                            }
+                            return false
+                        }
+                        let pos: marrow.Vec3d = marrow.Vec3d {
+                            x: tx.to_f64() + 0.5f64
+                            y: ty.to_f64() + 0.5f64
+                            z: tz.to_f64() + 0.5f64
+                        }
+                        let eid: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt_now(plan.dim, pos, item_hash, "{LifeTime:20}")
+                        if ai.EntityId.is_null(eid) {
+                            rhk_refund_extracted(mut st, plan.dim, plan.x, plan.y, plan.z, plan.key, taken)
+                            return false
+                        }
+                        rhk_push_ctor_delta(mut st, plan, taken, ci)
+                        return true
+                    }
+                    let .Some(state_id) = marrow.WorldRead.item_to_block(item_hash) else {
+                        return false
+                    }
+                    if state_id == 0u32 || state_id == cur_sid {
+                        return false
+                    }
+                    if rlh_simulate_extract_confirmed(mut st, plan.key, 1i64, true) < 1i64 {
+                        rhk_maybe_request_ctor_autocraft(mut st, plan, up.autocraft, 1i64)
+                        return false
+                    }
+                    let taken: i64 = rlh_extract_confirmed(mut st, plan.key, 1i64, true)
+                    if taken != 1i64 {
+                        if taken > 0i64 {
+                            rhk_refund_extracted(mut st, plan.dim, plan.x, plan.y, plan.z, plan.key, taken)
+                        }
+                        return false
+                    }
+                    if !marrow.WorldWrite.place_block_as(0u32, plan.dim, tx, ty, tz, state_id, item_hash) {
+                        rhk_refund_extracted(mut st, plan.dim, plan.x, plan.y, plan.z, plan.key, taken)
+                        return false
+                    }
+                    rhk_push_ctor_delta(mut st, plan, taken, ci)
+                    true
+                },
+                _ => false,
+            }
+        },
+        .DropItem => {
+            if !(resource.key_kind(plan.key) is .Some(resource.ResourceKind.Item)) {
+                return false
+            }
+            let meta_id: u32 = resource.key_meta_hash(plan.key)
+            if meta_id == storage.META_ID_INVALID {
+                return false
+            }
+            let item_hash: u64 = rhk_resolve_raw_resource_hash(st.grid.meta, plan.key)
+            if item_hash == 0u64 {
+                return false
+            }
+            let cur_sid: u32 = marrow.WorldRead.get_block(plan.dim, tx, ty, tz)
+            if !rhk_block_allows_item_drop(cur_sid) {
+                return false
+            }
+            if !rhk_mirror_component_to_host(st.components, meta_id) {
+                return false
+            }
+            let cap: i64 = if plan.count > 64i64 { 64i64 } else { plan.count }
+            let avail: i64 = rlh_simulate_extract_confirmed(mut st, plan.key, cap, true)
+            if avail <= 0i64 {
+                rhk_maybe_request_ctor_autocraft(mut st, plan, up.autocraft, cap)
+                return false
+            }
+            let taken: i64 = rlh_extract_confirmed(mut st, plan.key, avail, true)
+            if taken <= 0i64 {
+                return false
+            }
+            let (dx, dy, dz): (i32, i32, i32) = facing_offset(facing)
+            let pos: marrow.Vec3d = marrow.Vec3d {
+                x: tx.to_f64() + 0.5f64
+                y: ty.to_f64() + 0.5f64
+                z: tz.to_f64() + 0.5f64
+            }
+            let vel: marrow.Vec3d = marrow.Vec3d {
+                x: dx.to_f64() * 0.1f64
+                y: dy.to_f64() * 0.1f64
+                z: dz.to_f64() * 0.1f64
+            }
+            let sh: marrow.StackHandle = marrow.StackHandle {
+                key: resource.key_from_bits(item_hash)
+                amount: taken
+                aux_val: meta_id.to_u64()
+            }
+            if !marrow.WorldWrite.drop_item_ex(plan.dim, pos, vel, sh, 10i32) {
+                rhk_refund_extracted(mut st, plan.dim, plan.x, plan.y, plan.z, plan.key, taken)
+                return false
+            }
+            rhk_push_ctor_delta(mut st, plan, taken, ci)
+            true
+        },
+    }
+}
+
+priv fn rhk_can_fit_all_loot(
+    mut net: storage.StorageNetwork,
+    stacks: [(resource.ResourceKey, i64, u64)],
+) -> bool {
+    if stacks.len() == 0u64 {
+        return true
+    }
+    let merged: Vec<(resource.ResourceKey, i64)> = Vec.with_capacity<(resource.ResourceKey, i64)>(stacks.len())
+    let si: u64 = 0u64
+    while si < stacks.len() {
+        let (rk, amt, _): (resource.ResourceKey, i64, u64) = stacks[si]
+        if amt > 0i64 {
+            let found: bool = false
+            let mi: u64 = 0u64
+            while mi < merged.len() {
+                if merged[mi].0.bits == rk.bits {
+                    let .Some(sum) = resource.checked_add_i64(merged[mi].1, amt) else {
+                        return false
+                    }
+                    merged[mi] = (rk, sum)
+                    found = true
+                    break
+                }
+                mi += 1u64
+            }
+            if !found {
+                merged.push((rk, amt))
+            }
+        }
+        si += 1u64
+    }
+    if merged.len() == 0u64 {
+        return true
+    }
+    if merged.len() == 1u64 {
+        let (rk0, amt0): (resource.ResourceKey, i64) = merged[0u64]
+        return storage.StorageNetwork.insert(mut net, rk0, amt0, true) == amt0
+    }
+    let mcount: u64 = net.insert_order.len()
+    let used_on_mount: Vec<i64> = Vec.filled<i64>(mcount, 0i64)
+    let new_types_on_mount: Vec<u64> = Vec.filled<u64>(mcount, 0u64)
+    let view_room: i64 = resource.I64_MAX - resource.StorageLedger.total_amount(net.view)
+    let empty_tags: [u32; 0] = []
+    let mi: u64 = 0u64
+    while mi < merged.len() {
+        let (key, amt): (resource.ResourceKey, i64) = merged[mi]
+        let rem: i64 = amt
+        let oi: u64 = 0u64
+        while oi < mcount && rem > 0i64 {
+            let mr: storage.MountRef = net.insert_order[oi]
+            let idx: u64 = mr.index.to_u64()
+            if mr.is_external {
+                let kind_bit: u8 = 1u8 << resource.key_kind_raw(key)
+                if storage.access_allows_insert(net.ext_sources[idx].access_mode)
+                    && (net.ext_sources[idx].kind_mask & kind_bit) != 0u8
+                    && resource.matches_with_mod(net.ext_sources[idx].filter, resource.stack_new(key, rem), empty_tags, 0u16)
+                {
+                    let cur_used: i64 = resource.StorageLedger.total_amount(net.ext_sources[idx].ledger)
+                    let cap: i64 = net.ext_sources[idx].capacity
+                    let free: i64 = if cap <= cur_used { 0i64 } else { cap - cur_used }
+                    let avail: i64 = if free > used_on_mount[oi] { free - used_on_mount[oi] } else { 0i64 }
+                    let take_s: i64 = if rem < avail { rem } else { avail }
+                    if take_s > view_room {
+                        take_s = view_room
+                    }
+                    used_on_mount[oi] = resource.sat_add_i64(used_on_mount[oi], take_s)
+                    view_room -= take_s
+                    rem -= take_s
+                    if rem > 0i64 && net.ext_sources[idx].void_excess {
+                        rem = 0i64
+                    }
+                }
+            } else {
+                let sim_r: storage.DiskInsertResult = storage.StorageDisk.insert(mut net.disks[idx], key, rem, true)
+                if sim_r.stored > 0i64 || sim_r.voided > 0i64 {
+                    let is_new: bool = storage.StorageDisk.get(net.disks[idx], key) == 0i64
+                    let mt: u32 = net.disks[idx].max_types
+                    let type_ok: bool = mt == 0u32
+                        || !is_new
+                        || storage.StorageDisk.unique_types(net.disks[idx]) + new_types_on_mount[oi] < mt.to_u64()
+                    if type_ok {
+                        let disk_rem: i64 = storage.StorageDisk.remaining(net.disks[idx])
+                        let avail: i64 = if disk_rem > used_on_mount[oi] { disk_rem - used_on_mount[oi] } else { 0i64 }
+                        let take_s: i64 = if sim_r.stored < avail { sim_r.stored } else { avail }
+                        if take_s > view_room {
+                            take_s = view_room
+                        }
+                        if take_s > 0i64 {
+                            used_on_mount[oi] = resource.sat_add_i64(used_on_mount[oi], take_s)
+                            view_room -= take_s
+                            rem -= take_s
+                            if is_new {
+                                new_types_on_mount[oi] += 1u64
+                            }
+                        }
+                        if rem > 0i64 && net.disks[idx].void_excess {
+                            rem = 0i64
+                        }
+                    }
+                }
+            }
+            oi += 1u64
+        }
+        if rem > 0i64 {
+            return false
+        }
+        mi += 1u64
+    }
+    true
+}
+
+priv fn rhk_push_dtor_delta(mut st: RsLiveState, plan: DestructorPlan, key_bits: u64, acc: i64, di: u64) {
+    rlh_push_delta(mut st, StorageDelta {
+        tick: st.world.tick
+        kind: StorageDeltaKind.Destructor
+        dim: plan.dim
+        x: plan.x
+        y: plan.y
+        z: plan.z
+        key_bits: key_bits
+        delta: acc
+        target_idx: di.to_u32()
+    })
+}
+
+priv fn rhk_step_live_destructor_pickup(
+    mut st: RsLiveState,
+    di: u64,
+    plan: DestructorPlan,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let min_p: marrow.Vec3d = marrow.Vec3d { x: tx.to_f64(), y: ty.to_f64(), z: tz.to_f64() }
+    let max_p: marrow.Vec3d = marrow.Vec3d {
+        x: tx.to_f64() + 1.0f64
+        y: ty.to_f64() + 1.0f64
+        z: tz.to_f64() + 1.0f64
+    }
+    let ids: [ai.EntityId; 32] = [ai.ENTITY_NULL; 32]
+    let n: u32 = marrow.WorldRead.entity_query_box(plan.dim, min_p, max_p, mut ids)
+    let lim: u64 = if n.to_u64() < 32u64 { n.to_u64() } else { 32u64 }
+    let item_type_hash: u64 = content.id_hash("minecraft", "item")
+    let i: u64 = 0u64
+    while i < lim {
+        let eid: ai.EntityId = ids[i]
+        if !ai.EntityId.is_null(eid) {
+            if marrow.WorldRead.entity_get(eid) is .Some(info) {
+                let skip_flags: u32 = marrow.ENTITY_FLAG_DEAD | marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_PLAYER
+                if (info.flags & skip_flags) == 0u32 && info.type_hash == item_type_hash {
+                    let sh: marrow.StackHandle = marrow.WorldRead.entity_item(eid, marrow.ENTITY_HAND_MAIN)
+                    if !marrow.stack_handle_is_empty(sh) {
+                        let (rstack, _): (resource.ResourceStack, storage.SlotStack) = rhk_stack_handle_to_resource(mut st, sh)
+                        if !resource.stack_is_empty(rstack)
+                            && (resource.key_is_empty(plan.key) || plan.key.bits == rstack.key.bits)
+                        {
+                            let fit: i64 = storage.StorageNetwork.insert(mut st.world.storage, rstack.key, rstack.amount, true)
+                            if fit > 0i64 {
+                                let max_take: u32 = if fit > 0xFFFF_FFFFi64 { 0xFFFF_FFFFu32 } else { fit.to_u32() }
+                                let taken_sh: marrow.StackHandle = marrow.WorldWrite.entity_item_take(eid, max_take)
+                                if !marrow.stack_handle_is_empty(taken_sh) {
+                                    let (taken_rs, _): (resource.ResourceStack, storage.SlotStack) =
+                                        rhk_stack_handle_to_resource(mut st, taken_sh)
+                                    if !resource.stack_is_empty(taken_rs) {
+                                        let acc: i64 = storage.StorageNetwork.insert(
+                                            mut st.world.storage,
+                                            taken_rs.key,
+                                            taken_rs.amount,
+                                            false,
+                                        )
+                                        if acc > 0i64 {
+                                            rhk_push_dtor_delta(mut st, plan, taken_rs.key.bits, acc, di)
+                                        }
+                                        if acc < taken_rs.amount {
+                                            let _: bool = rhk_emit_or_queue_drop(
+                                                mut st, plan.dim, tx, ty, tz, taken_rs.key, taken_rs.amount - acc, 0u64, 0u64,
+                                            )
+                                        }
+                                        return acc > 0i64
+                                    }
+                                    let pos: marrow.Vec3d = marrow.Vec3d {
+                                        x: tx.to_f64() + 0.5f64
+                                        y: ty.to_f64() + 0.5f64
+                                        z: tz.to_f64() + 0.5f64
+                                    }
+                                    let zero: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+                                    let _: bool = marrow.WorldWrite.drop_item_ex(plan.dim, pos, zero, taken_sh, 10i32)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn rhk_step_live_destructor_break(
+    mut st: RsLiveState,
+    di: u64,
+    plan: DestructorPlan,
+    up: UpgradeSet,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    // Do not bypass on_block_break for Refined Storage's own tracked nodes (would orphan state/disks).
+    if RsNodePool.find_at(st.world.nodes, plan.dim, tx, ty, tz).is_some() {
+        return false
+    }
+    let cur_sid: u32 = marrow.WorldRead.get_block(plan.dim, tx, ty, tz)
+    if cur_sid == 0u32 || cur_sid == marrow.BLOCK_UNLOADED {
+        return false
+    }
+    let bf: marrow.BlockFacts = rhk_query_block_facts(cur_sid)
+    if (bf.flags & marrow.BLOCK_KNOWN) == 0u32 || (bf.flags & marrow.BLOCK_AIR) != 0u32 {
+        return false
+    }
+    let blk_item_hash: u64 = marrow.WorldRead.block_to_item(cur_sid)
+    let want_fluid: bool = resource.key_kind(plan.key) is .Some(resource.ResourceKind.Fluid)
+    if (bf.flags & marrow.BLOCK_FLUID_SOURCE) != 0u32
+        && (want_fluid || (resource.key_is_empty(plan.key) && blk_item_hash == 0u64))
+    {
+        let .Some(fp) = marrow.WorldWrite.fluid_pickup_block(plan.dim, tx, ty, tz, true) else {
+            return false
+        }
+        if fp.fluid_hash == 0u64 || fp.amount_mb == 0u32 {
+            return false
+        }
+        let .Some(fkey) = rhk_raw_fluid_to_key_checked(st.grid.meta, fp.fluid_hash) else {
+            return false
+        }
+        if !resource.key_is_empty(plan.key) && plan.key.bits != fkey.bits {
+            return false
+        }
+        let .Some(droplets) = resource.mb_to_units_checked(fp.amount_mb.to_i64()) else {
+            return false
+        }
+        if storage.StorageNetwork.insert(mut st.world.storage, fkey, droplets, true) < droplets {
+            return false
+        }
+        let .Some(got) = marrow.WorldWrite.fluid_pickup_block(plan.dim, tx, ty, tz, false) else {
+            return false
+        }
+        if got.fluid_hash == 0u64 || got.amount_mb == 0u32 {
+            return false
+        }
+        let .Some(gkey) = rhk_raw_fluid_to_key_checked(st.grid.meta, got.fluid_hash) else {
+            return false
+        }
+        let .Some(gdroplets) = resource.mb_to_units_checked(got.amount_mb.to_i64()) else {
+            return false
+        }
+        rhk_register_raw_fluid_meta(mut st.grid.meta, got.fluid_hash)
+        let acc: i64 = storage.StorageNetwork.insert(mut st.world.storage, gkey, gdroplets, false)
+        if acc > 0i64 {
+            rhk_push_dtor_delta(mut st, plan, gkey.bits, acc, di)
+        }
+        return acc > 0i64
+    }
+    if want_fluid {
+        return false
+    }
+    if (bf.flags & marrow.BLOCK_FLUID_ANY) != 0u32 && blk_item_hash == 0u64 {
+        return false
+    }
+    if bf.hardness < 0.0f32 {
+        return false
+    }
+    if marrow.WorldRead.block_properties(cur_sid) is .Some(bp) {
+        if bp.destroy_time < 0.0f32 {
+            return false
+        }
+    }
+    if !resource.key_is_empty(plan.key) {
+        let .Some(bkey) = rhk_raw_item_to_key_checked(st.grid.meta, blk_item_hash, 0u32) else {
+            return false
+        }
+        if bkey.bits != plan.key.bits {
+            return false
+        }
+    }
+    let silk: bool = plan.silk_touch || up.silk
+    let fortune: u8 = if silk {
+        0u8
+    } else {
+        let pf: u8 = DestructorPlan.effective_fortune(plan)
+        let uf: u8 = if up.fortune > DESTRUCTOR_MAX_FORTUNE { DESTRUCTOR_MAX_FORTUNE } else { up.fortune }
+        if uf > pf { uf } else { pf }
+    }
+    let tool_hash: u64 = content.id_hash("minecraft", "netherite_pickaxe")
+    let tool_meta: u32 = 0u32
+    if fortune > 0u8 {
+        let snbt: str = if fortune == 1u8 {
+            "{\"minecraft:enchantments\":{\"minecraft:fortune\":1}}"
+        } else if fortune == 2u8 {
+            "{\"minecraft:enchantments\":{\"minecraft:fortune\":2}}"
+        } else {
+            "{\"minecraft:enchantments\":{\"minecraft:fortune\":3}}"
+        }
+        tool_meta = marrow.WorldWrite.component_intern_snbt(0u32, marrow.SNBT_ITEM_COMPONENTS, snbt)
+        if tool_meta == marrow.META_ID_INVALID {
+            return false
+        }
+    }
+    let loot_flags: u32 = marrow.ROLL_LOOT_INCLUDE_BE
+        | (if silk { marrow.ROLL_LOOT_FORCE_SILK_TOUCH } else { 0u32 })
+    let loot: Vec<marrow.LootStack> = Vec.filled<marrow.LootStack>(marrow.LOOT_MAX_STACKS, marrow.loot_stack_empty())
+    let n: u32 = marrow.WorldWrite.roll_block_loot(
+        plan.dim, tx, ty, tz, cur_sid, 0u32, tool_hash, tool_meta, loot_flags, mut loot.view_of_mut(),
+    )
+    let lim: u64 = if n.to_u64() < loot.len() { n.to_u64() } else { loot.len() }
+    let parsed: Vec<(resource.ResourceKey, i64, u64)> = Vec.with_capacity<(resource.ResourceKey, i64, u64)>(lim)
+    let li: u64 = 0u64
+    while li < lim {
+        let ls: marrow.LootStack = loot[li]
+        if ls.item_hash != 0u64 && ls.count > 0u32 {
+            let .Some(rk) = rhk_raw_item_to_key_checked(st.grid.meta, ls.item_hash, ls.meta_id) else {
+                return false
+            }
+            parsed.push((rk, ls.count.to_i64(), ls.item_hash))
+        }
+        li += 1u64
+    }
+    if !rhk_can_fit_all_loot(mut st.world.storage, parsed.view_of()) {
+        return false
+    }
+    let brk_flags: u32 = marrow.SET_BLOCK_UPDATE_NEIGHBORS | marrow.SET_BLOCK_UPDATE_CLIENTS
+    if !marrow.WorldWrite.set_block_flags(plan.dim, tx, ty, tz, 0u32, brk_flags) {
+        return false
+    }
+    let _: bool = marrow.WorldWrite.level_event(plan.dim, marrow.LEVEL_EVENT_DESTROY_BLOCK, tx, ty, tz, cur_sid)
+    let pi: u64 = 0u64
+    while pi < parsed.len() {
+        let (rk, amt, raw_h): (resource.ResourceKey, i64, u64) = parsed[pi]
+        rhk_register_raw_item_meta(mut st.grid.meta, raw_h)
+        rlh_mark_raw_bridge_key(mut st, resource.key_base(rk).bits)
+        let acc: i64 = storage.StorageNetwork.insert(mut st.world.storage, rk, amt, false)
+        if acc > 0i64 {
+            rhk_push_dtor_delta(mut st, plan, rk.bits, acc, di)
+        }
+        if acc < amt {
+            let _: bool = rhk_emit_or_queue_drop(mut st, plan.dim, tx, ty, tz, rk, amt - acc, 0u64, 0u64)
+        }
+        pi += 1u64
+    }
+    true
+}
+
+priv fn rhk_step_live_destructor(
+    mut st: RsLiveState,
+    di: u64,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let plan: DestructorPlan = st.phase2.destructors[di]
+    let .Some((facing, up)) = rhk_ctor_dtor_node_ready(
+        st, plan.dim, plan.x, plan.y, plan.z, RsNodeKind.Destructor, plan.facing,
+    ) else {
+        return false
+    }
+    if st.phase2.destructors[di].facing != facing {
+        st.phase2.destructors[di].facing = facing
+    }
+    let .Some((tx, ty, tz)) = rhk_offset_pos_checked(plan.x, plan.y, plan.z, facing) else {
+        return false
+    }
+    if !marrow.WorldRead.is_loaded(plan.dim, rhk_chunk_coord(tx), rhk_chunk_coord(tz)) {
+        return false
+    }
+    if plan.pickup_items {
+        rhk_step_live_destructor_pickup(mut st, di, plan, tx, ty, tz)
+    } else {
+        rhk_step_live_destructor_break(mut st, di, plan, up, tx, ty, tz)
+    }
+}
+
+priv fn rhk_step_live_constructors_and_destructors(
+    mut st: RsLiveState,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !st.phase2_powered {
+        return false
+    }
+    let moved: bool = false
+    let ci: u64 = 0u64
+    while ci < st.phase2.constructors.len() {
+        if rhk_step_live_constructor(mut st, ci) {
+            moved = true
+        }
+        ci += 1u64
+    }
+    let di: u64 = 0u64
+    while di < st.phase2.destructors.len() {
+        if rhk_step_live_destructor(mut st, di) {
+            moved = true
+        }
+        di += 1u64
+    }
+    moved
 }
 
 priv fn rhk_inv_to_player_slot(offset: u16) -> u16 {

@@ -2071,3 +2071,632 @@ test "rs_264_fix_grid_active_block_state_syncs_with_creative_controller" {
         on_shutdown()
     }
 }
+
+@derive(Copy)
+priv struct RhcWorldWriteSpyCfg {
+    pub fail_place_block_as: bool
+    pub fail_set_block_flags: bool
+    pub roll_calls: u64
+    pub last_tool_hash: u64
+    pub last_tool_meta: u32
+    pub last_roll_flags: u32
+}
+
+priv layer RhcWorldWriteSpy(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    cfg: std.sync.Shared<std.sync.Mutex<RhcWorldWriteSpyCfg>>,
+): marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn place_block_as(player_id: u32, dim: i32, x: i32, y: i32, z: i32, state_id: u32, item_hash: u64) -> bool {
+        let fail_it: bool = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, bool>(cfg, |mut c: RhcWorldWriteSpyCfg| -> bool {
+            c.fail_place_block_as
+        })
+        if fail_it {
+            return false
+        }
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.place_block_as(player_id, dim, x, y, z, state_id, item_hash)
+        }
+    }
+    fn set_block_flags(dim: i32, x: i32, y: i32, z: i32, state_id: u32, flags: u32) -> bool {
+        let fail_it: bool = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, bool>(cfg, |mut c: RhcWorldWriteSpyCfg| -> bool {
+            c.fail_set_block_flags
+        })
+        if fail_it {
+            return false
+        }
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.set_block_flags(dim, x, y, z, state_id, flags)
+        }
+    }
+    fn roll_block_loot(
+        dim: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        state_id: u32,
+        player_id: u32,
+        tool_item_hash: u64,
+        tool_meta_id: u32,
+        flags: u32,
+        mut out: [marrow.LootStack],
+    ) -> u32 {
+        std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, ()>(cfg, |mut c: RhcWorldWriteSpyCfg| {
+            c.roll_calls += 1u64
+            c.last_tool_hash = tool_item_hash
+            c.last_tool_meta = tool_meta_id
+            c.last_roll_flags = flags
+        })
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.roll_block_loot(dim, x, y, z, state_id, player_id, tool_item_hash, tool_meta_id, flags, mut out)
+        }
+    }
+    ..
+}
+
+priv fn rhc_item_key_for_hash(raw_hash: u64, meta_id: u32) -> resource.ResourceKey {
+    let ck: content.CanonicalKey = content.CanonicalKey.new(content.RES_KIND_ITEM, raw_hash)
+    let bits: u64 = content.canonical_to_resource_key_bits(ck, meta_id) ?? 0u64
+    resource.key_from_bits(bits)
+}
+
+priv fn rhc_fluid_key_for_hash(raw_hash: u64) -> resource.ResourceKey {
+    let ck: content.CanonicalKey = content.CanonicalKey.new(content.RES_KIND_FLUID, raw_hash)
+    let bits: u64 = content.canonical_to_resource_key_bits(ck, 0u32) ?? 0u64
+    resource.key_from_bits(bits)
+}
+
+priv fn rhc_set_block_item_meta(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    state_id: u32,
+    block_hash: u64,
+    item_hash: u64,
+) {
+    marrow.sim_set_block_meta(sim, state_id, .Some(marrow.BlockMeta {
+        block_hash: block_hash
+        block_item_hash: item_hash
+        clone_item_hash: item_hash
+        fluid_hash: 0u64
+        fluid_bucket_hash: 0u64
+        host_state_id: state_id
+        light_emission: 0u8
+        flags: 0u8
+        map_color_id: 0u8
+    }))
+}
+
+priv fn rhc_storage_get(key: resource.ResourceKey) -> i64 needs { marrow.Save } {
+    match rhk_try_claim_existing() {
+        .Ready { handle, persisted, slot } => {
+            let bv: RhkLiveBox = move slot
+            let amt: i64 = storage.StorageNetwork.get(bv.state.world.storage, key)
+            rhk_release_live_box(handle, persisted, move bv)
+            amt
+        }
+        _ => -1i64,
+    }
+}
+
+test "hooks_v2_constructor_plan_lifecycle_and_no_index0_fallback" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        on_init()
+
+        assert rhc_place_live(sim, 0i32, 64i32, 0i32, world_pool.FACE_EAST, "constructor", 10u32, world_pool.FACE_EAST.to_u32() << 8u32)
+        assert rhc_place_live(sim, 2i32, 64i32, 0i32, world_pool.FACE_WEST, "constructor", 10u32, world_pool.FACE_WEST.to_u32() << 8u32)
+        assert rhc_place_live(sim, 0i32, 64i32, 2i32, world_pool.FACE_SOUTH, "destructor", 11u32, world_pool.FACE_SOUTH.to_u32() << 8u32)
+        assert rhc_place_live(sim, 2i32, 64i32, 2i32, world_pool.FACE_UP, "destructor", 11u32, world_pool.FACE_UP.to_u32() << 8u32)
+
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.phase2.constructors.len() == 2u64
+                assert bv.state.phase2.destructors.len() == 2u64
+                assert bv.state.destructor_inputs.len() == 2u64
+                let c0: Option<u32> = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 0i32, 64i32, 0i32)
+                let c1: Option<u32> = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 2i32, 64i32, 0i32)
+                let d0: Option<u32> = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 0i32, 64i32, 2i32)
+                let d1: Option<u32> = RsNodePool.find_at(bv.state.world.nodes, RHC_DIM, 2i32, 64i32, 2i32)
+                assert rlh_find_constructor_idx(bv.state, c0) == .Some(0u64)
+                assert rlh_find_constructor_idx(bv.state, c1) == .Some(1u64)
+                assert rlh_find_constructor_idx(bv.state, Option<u32>.None).is_none()
+                assert rlh_find_constructor_idx(bv.state, d0).is_none()
+                assert rlh_find_destructor_idx(bv.state, d0) == .Some(0u64)
+                assert rlh_find_destructor_idx(bv.state, d1) == .Some(1u64)
+                assert rlh_find_destructor_idx(bv.state, Option<u32>.None).is_none()
+                assert rlh_find_destructor_idx(bv.state, c0).is_none()
+                assert bv.state.phase2.constructors[0u64].facing == BlockFacing.East
+                assert bv.state.phase2.constructors[1u64].facing == BlockFacing.West
+                assert bv.state.phase2.destructors[0u64].facing == BlockFacing.South
+                assert bv.state.phase2.destructors[1u64].facing == BlockFacing.Up
+
+                // Wrench rotation keeps the plan facing in sync.
+                let rot: Option<u8> = rs_wrench_rotate(mut bv.state, RHC_DIM, 0i32, 64i32, 0i32, 0u64, 0u64)
+                assert rot == .Some(world_pool.FACE_DOWN)
+                assert bv.state.phase2.constructors[0u64].facing == BlockFacing.Down
+
+                // Tag second destructor's parallel input to verify order-preserving removal.
+                let marker: resource.ResourceKey = rhc_item_key_for_hash(content.id_hash("minecraft", "dirt"), 0u32)
+                bv.state.destructor_inputs[1u64] = resource.stack_new(marker, 7i64)
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        assert rhc_break(sim, 0i32, 64i32, 0i32)
+        assert rhc_break(sim, 0i32, 64i32, 2i32)
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert bv.state.phase2.constructors.len() == 1u64
+                assert bv.state.phase2.constructors[0u64].x == 2i32
+                assert bv.state.phase2.destructors.len() == 1u64
+                assert bv.state.phase2.destructors[0u64].x == 2i32
+                assert bv.state.destructor_inputs.len() == 1u64
+                assert bv.state.destructor_inputs[0u64].amount == 7i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        on_shutdown()
+    }
+}
+
+test "hooks_v2_constructor_live_place_block_fluid_drop_and_conservation" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let spy: std.sync.Shared<std.sync.Mutex<RhcWorldWriteSpyCfg>> = std.sync.Shared.new_mutex<RhcWorldWriteSpyCfg>(
+        RhcWorldWriteSpyCfg {
+            fail_place_block_as: false
+            fail_set_block_flags: false
+            roll_calls: 0u64
+            last_tool_hash: 0u64
+            last_tool_meta: 0u32
+            last_roll_flags: 0u32
+        },
+    )
+    defer std.sync.Shared.release_mutex(move spy)
+
+    let cobble_h: u64 = content.id_hash("minecraft", "cobblestone")
+    let iron_h: u64 = content.id_hash("minecraft", "iron_ingot")
+    let rocket_h: u64 = content.id_hash("minecraft", "firework_rocket")
+    let water_h: u64 = content.id_hash("minecraft", "water")
+    let bucket_h: u64 = content.id_hash("minecraft", "water_bucket")
+    let cobble_k: resource.ResourceKey = rhc_item_key_for_hash(cobble_h, 0u32)
+    let cobble_meta_k: resource.ResourceKey = rhc_item_key_for_hash(cobble_h, 7u32)
+    let iron_k: resource.ResourceKey = rhc_item_key_for_hash(iron_h, 0u32)
+    let rocket_k: resource.ResourceKey = rhc_item_key_for_hash(rocket_h, 0u32)
+    let water_k: resource.ResourceKey = rhc_fluid_key_for_hash(water_h)
+
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, 301u32, "minecraft:cobblestone", true, marrow.BLOCK_KNOWN | marrow.BLOCK_FULL_CUBE, 2.0f32, full_box)
+    marrow.sim_register_block_state(sim, 302u32, "minecraft:short_grass", true, marrow.BLOCK_KNOWN | marrow.BLOCK_REPLACEABLE, 0.0f32, no_boxes)
+    marrow.sim_register_block_state(sim, 303u32, "minecraft:water[level=0]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_REPLACEABLE | marrow.BLOCK_FLUID_ANY | marrow.BLOCK_FLUID_WATER | marrow.BLOCK_FLUID_SOURCE, 100.0f32, no_boxes)
+    marrow.sim_set_item_to_block(sim, cobble_h, 301u32)
+    marrow.sim_set_fluid_block(sim, water_h, 303u32, bucket_h)
+
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        on_init()
+
+        // Network: creative_controller (0,64,0), 1k_storage_block (0,64,1), 64b_fluid_storage_block (0,64,-1),
+        // constructor (1,64,0) facing east -> target (2,64,0).
+        assert rhc_place_live(sim, 0i32, 64i32, 0i32, world_pool.FACE_UP, "creative_controller", 0u32, 0u32)
+        assert rhc_place_live(sim, 0i32, 64i32, 1i32, world_pool.FACE_NORTH, "1k_storage_block", 0u32, 0u32)
+        assert rhc_place_live(sim, 0i32, 64i32, -1i32, world_pool.FACE_NORTH, "64b_fluid_storage_block", 0u32, 0u32)
+        assert rhc_place_live(sim, 1i32, 64i32, 0i32, world_pool.FACE_EAST, "constructor", 10u32, world_pool.FACE_EAST.to_u32() << 8u32)
+        // Unconnected constructor at (10,64,0) facing east -> target (11,64,0).
+        assert rhc_place_live(sim, 10i32, 64i32, 0i32, world_pool.FACE_EAST, "constructor", 10u32, world_pool.FACE_EAST.to_u32() << 8u32)
+
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                rhk_register_raw_item_meta(mut bv.state.grid.meta, cobble_h)
+                rhk_register_raw_item_meta(mut bv.state.grid.meta, iron_h)
+                rhk_register_raw_item_meta(mut bv.state.grid.meta, rocket_h)
+                rhk_register_raw_fluid_meta(mut bv.state.grid.meta, water_h)
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, cobble_k, 5i64, false) == 5i64
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, cobble_meta_k, 2i64, false) == 2i64
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, iron_k, 4i64, false) == 4i64
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, rocket_k, 2i64, false) == 2i64
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, water_k, 2i64 * resource.FLUID_UNITS_PER_BUCKET, false)
+                    == 2i64 * resource.FLUID_UNITS_PER_BUCKET
+                bv.state.phase2.constructors[0u64].key = cobble_k
+                bv.state.phase2.constructors[0u64].count = 1i64
+                bv.state.phase2.constructors[1u64].key = cobble_k
+                bv.state.phase2.constructors[1u64].count = 1i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+
+        // 1. Unloaded target chunk: must not place or extract.
+        marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, false)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(cobble_k) == 5i64
+
+        // 2. Loaded target chunk: places 1 cobblestone; unconnected constructor stays idle.
+        marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, true)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 301u32
+        assert marrow.WorldRead.get_block(RHC_DIM, 11i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(cobble_k) == 4i64
+
+        // 3. Blocked by non-replaceable cobblestone: does not void another item.
+        let _: u64 = on_server_tick()
+        assert rhc_storage_get(cobble_k) == 4i64
+
+        // 4. Replaceable target (short_grass): overwrites and consumes 1.
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 302u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 301u32
+        assert rhc_storage_get(cobble_k) == 3i64
+
+        // 5. place_block_as failure refunds extracted cobblestone (zero voiding).
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 0u32)
+        std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, ()>(spy, |mut c: RhcWorldWriteSpyCfg| {
+            c.fail_place_block_as = true
+        })
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, ()>(spy, |mut c: RhcWorldWriteSpyCfg| {
+            c.fail_place_block_as = false
+        })
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(cobble_k) == 3i64
+
+        // 6. Component-bearing block item and non-block item fail closed in PlaceBlock mode.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.constructors[0u64].key = cobble_meta_k
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(cobble_meta_k) == 2i64
+
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.constructors[0u64].key = iron_k
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert rhc_storage_get(iron_k) == 4i64
+
+        // 7. DropItem mode: blocked by full cube skips; fault refunds; clear air drops.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.constructors[0u64].mode = ConstructorMode.DropItem
+                bv.state.phase2.constructors[0u64].count = 2i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 301u32)
+        let _: u64 = on_server_tick()
+        assert rhc_storage_get(iron_k) == 4i64
+
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 0u32)
+        marrow.sim_set_faults(sim, marrow.SimFaultConfig.fail_next(marrow.SIM_FAULT_DROP_ITEM, 1u16))
+        let _: u64 = on_server_tick()
+        assert rhc_storage_get(iron_k) == 4i64
+
+        let _: u64 = on_server_tick()
+        assert rhc_storage_get(iron_k) == 2i64
+        let drop_ok: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+            s.ei.drops.len() == 1u64
+                && s.ei.drops[0u64].stack.key.bits == iron_h
+                && s.ei.drops[0u64].stack.amount == 2i64
+        })
+        assert drop_ok
+
+        // 8. Plain firework rocket spawns entity and consumes 1.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.constructors[0u64].mode = ConstructorMode.PlaceBlock
+                bv.state.phase2.constructors[0u64].key = rocket_k
+                bv.state.phase2.constructors[0u64].count = 1i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert rhc_storage_get(rocket_k) == 1i64
+
+        // 9. Fluid placement consumes 1 bucket and stops once occupied.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.constructors[0u64].key = water_k
+                bv.state.phase2.constructors[0u64].count = resource.FLUID_UNITS_PER_BUCKET
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 303u32
+        assert rhc_storage_get(water_k) == resource.FLUID_UNITS_PER_BUCKET
+        let _: u64 = on_server_tick()
+        assert rhc_storage_get(water_k) == resource.FLUID_UNITS_PER_BUCKET
+
+        on_shutdown()
+    }
+}
+
+test "hooks_v2_destructor_live_break_loot_silk_fortune_pickup_fluid_and_atomic_fit" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rhc_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    let spy: std.sync.Shared<std.sync.Mutex<RhcWorldWriteSpyCfg>> = std.sync.Shared.new_mutex<RhcWorldWriteSpyCfg>(
+        RhcWorldWriteSpyCfg {
+            fail_place_block_as: false
+            fail_set_block_flags: false
+            roll_calls: 0u64
+            last_tool_hash: 0u64
+            last_tool_meta: 0u32
+            last_roll_flags: 0u32
+        },
+    )
+    defer std.sync.Shared.release_mutex(move spy)
+
+    let stone_h: u64 = content.id_hash("minecraft", "stone")
+    let cobble_h: u64 = content.id_hash("minecraft", "cobblestone")
+    let dirt_h: u64 = content.id_hash("minecraft", "dirt")
+    let bedrock_h: u64 = content.id_hash("minecraft", "bedrock")
+    let wheat_h: u64 = content.id_hash("minecraft", "wheat")
+    let seeds_h: u64 = content.id_hash("minecraft", "wheat_seeds")
+    let water_h: u64 = content.id_hash("minecraft", "water")
+    let bucket_h: u64 = content.id_hash("minecraft", "water_bucket")
+
+    let stone_k: resource.ResourceKey = rhc_item_key_for_hash(stone_h, 0u32)
+    let cobble_k: resource.ResourceKey = rhc_item_key_for_hash(cobble_h, 0u32)
+    let dirt_k: resource.ResourceKey = rhc_item_key_for_hash(dirt_h, 0u32)
+    let wheat_k: resource.ResourceKey = rhc_item_key_for_hash(wheat_h, 0u32)
+    let seeds_k: resource.ResourceKey = rhc_item_key_for_hash(seeds_h, 0u32)
+    let water_k: resource.ResourceKey = rhc_fluid_key_for_hash(water_h)
+
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(sim, 401u32, "minecraft:stone", true, marrow.BLOCK_KNOWN | marrow.BLOCK_FULL_CUBE, 1.5f32, full_box)
+    marrow.sim_register_block_state(sim, 402u32, "minecraft:dirt", true, marrow.BLOCK_KNOWN | marrow.BLOCK_FULL_CUBE, 0.5f32, full_box)
+    marrow.sim_register_block_state(sim, 403u32, "minecraft:bedrock", true, marrow.BLOCK_KNOWN | marrow.BLOCK_FULL_CUBE, -1.0f32, full_box)
+    marrow.sim_register_block_state(sim, 404u32, "minecraft:wheat[age=7]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_CROP, 0.0f32, no_boxes)
+    marrow.sim_register_block_state(sim, 405u32, "minecraft:water[level=0]", true, marrow.BLOCK_KNOWN | marrow.BLOCK_FLUID_ANY | marrow.BLOCK_FLUID_WATER | marrow.BLOCK_FLUID_SOURCE, 100.0f32, no_boxes)
+    rhc_set_block_item_meta(sim, 401u32, stone_h, stone_h)
+    rhc_set_block_item_meta(sim, 402u32, dirt_h, dirt_h)
+    rhc_set_block_item_meta(sim, 403u32, bedrock_h, bedrock_h)
+    rhc_set_block_item_meta(sim, 404u32, wheat_h, seeds_h)
+    marrow.sim_set_fluid_block(sim, water_h, 405u32, bucket_h)
+
+    let stone_normal: [marrow.LootStack; 1] = [marrow.LootStack { item_hash: cobble_h, count: 1u32, meta_id: 0u32 }]
+    let stone_silk: [marrow.LootStack; 1] = [marrow.LootStack { item_hash: stone_h, count: 1u32, meta_id: 0u32 }]
+    let dirt_drop: [marrow.LootStack; 1] = [marrow.LootStack { item_hash: dirt_h, count: 1u32, meta_id: 0u32 }]
+    let wheat_drops: [marrow.LootStack; 2] = [
+        marrow.LootStack { item_hash: wheat_h, count: 1u32, meta_id: 0u32 },
+        marrow.LootStack { item_hash: seeds_h, count: 1u32, meta_id: 0u32 },
+    ]
+    marrow.sim_set_roll_block_loot(sim, 401u32, false, stone_normal)
+    marrow.sim_set_roll_block_loot(sim, 401u32, true, stone_silk)
+    marrow.sim_set_roll_block_loot(sim, 402u32, false, dirt_drop)
+    marrow.sim_set_roll_block_loot(sim, 404u32, false, wheat_drops)
+
+    provide { marrow.SimHost(sim) } {
+        reset_rs_live_state()
+        on_init()
+
+        assert rhc_place_live(sim, 0i32, 64i32, 0i32, world_pool.FACE_UP, "creative_controller", 0u32, 0u32)
+        assert rhc_place_live(sim, 0i32, 64i32, 1i32, world_pool.FACE_NORTH, "1k_storage_block", 0u32, 0u32)
+        assert rhc_place_live(sim, 0i32, 64i32, -1i32, world_pool.FACE_NORTH, "64b_fluid_storage_block", 0u32, 0u32)
+        assert rhc_place_live(sim, 1i32, 64i32, 0i32, world_pool.FACE_EAST, "destructor", 11u32, world_pool.FACE_EAST.to_u32() << 8u32)
+
+        // 1. Unloaded chunk: does not break stone.
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 401u32)
+        marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, false)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 401u32
+        assert rhc_storage_get(cobble_k) == 0i64
+
+        // 2. Unbreakable bedrock is skipped when loaded.
+        marrow.sim_set_chunk_loaded(sim, RHC_DIM, 0i32, 0i32, true)
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 403u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 403u32
+
+        // 3. Filter mismatch skips dirt; matching stone breaks and stores cobblestone.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.destructors[0u64].key = stone_k
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 402u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 402u32
+        assert rhc_storage_get(dirt_k) == 0i64
+
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 401u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(cobble_k) == 1i64
+        let saw_ev: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut s: marrow.SimState| -> bool {
+            s.fluid_block.level_events.len() == 1u64
+                && s.fluid_block.level_events[0u64].event_id == marrow.LEVEL_EVENT_DESTROY_BLOCK
+                && s.fluid_block.level_events[0u64].data == 401u32
+        })
+        assert saw_ev
+
+        // 4. set_block_flags failure does not insert loot (zero dupes).
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 401u32)
+        std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, ()>(spy, |mut c: RhcWorldWriteSpyCfg| {
+            c.fail_set_block_flags = true
+        })
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, ()>(spy, |mut c: RhcWorldWriteSpyCfg| {
+            c.fail_set_block_flags = false
+        })
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 401u32
+        assert rhc_storage_get(cobble_k) == 1i64
+
+        // 5. Silk Touch upgrade passes ROLL_LOOT_FORCE_SILK_TOUCH and stores stone.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.destructors[0u64].silk_touch = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(stone_k) == 1i64
+        let silk_ok: bool = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, bool>(spy, |mut c: RhcWorldWriteSpyCfg| -> bool {
+            (c.last_roll_flags & marrow.ROLL_LOOT_FORCE_SILK_TOUCH) != 0u32 && c.last_tool_meta == 0u32
+        })
+        assert silk_ok
+
+        // 6. Fortune III passes a non-zero interned tool_meta_id without Silk Touch.
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 401u32)
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.destructors[0u64].silk_touch = false
+                bv.state.phase2.destructors[0u64].fortune_level = 3u8
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        provide { RhcWorldWriteSpy(sim, spy) } {
+            let _: u64 = on_server_tick()
+        }
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(cobble_k) == 2i64
+        let fort_ok: bool = std.sync.Shared.with_mutex<RhcWorldWriteSpyCfg, bool>(spy, |mut c: RhcWorldWriteSpyCfg| -> bool {
+            (c.last_roll_flags & marrow.ROLL_LOOT_FORCE_SILK_TOUCH) == 0u32
+                && c.last_tool_meta != 0u32
+                && c.last_tool_meta != marrow.META_ID_INVALID
+                && c.last_tool_hash == content.id_hash("minecraft", "netherite_pickaxe")
+        })
+        assert fort_ok
+
+        // 7. Fluid source drain stores 1 bucket (81,000 droplets); full fluid disk skips drain.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                bv.state.phase2.destructors[0u64].key = resource.key_empty()
+                bv.state.phase2.destructors[0u64].fortune_level = 0u8
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 405u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(water_k) == resource.FLUID_UNITS_PER_BUCKET
+
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                let fill: i64 = 63i64 * resource.FLUID_UNITS_PER_BUCKET
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, water_k, fill, false) == fill
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 405u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 405u32
+
+        // 8. Atomic multi-stack fit: 1k disk has 3 items (2 cobble + 1 stone); add 996 dirt -> 999/1000 (1 free).
+        //    Wheat drops 1 wheat + 1 wheat_seeds (2 total), so it must NOT break or insert either.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.insert(mut bv.state.world.storage, dirt_k, 996i64, false) == 996i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 404u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 404u32
+        assert rhc_storage_get(wheat_k) == 0i64
+        assert rhc_storage_get(seeds_k) == 0i64
+
+        // Free 1 slot (now 2 free) -> wheat breaks atomically and stores both stacks.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.extract(mut bv.state.world.storage, dirt_k, 1i64, true, false) == 1i64
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 0u32
+        assert rhc_storage_get(wheat_k) == 1i64
+        assert rhc_storage_get(seeds_k) == 1i64
+
+        // 9. Pickup mode: ignores item_frame, takes only what fits (3 of 10), leaves 7, skips when full.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.extract(mut bv.state.world.storage, dirt_k, 3i64, true, false) == 3i64
+                bv.state.phase2.destructors[0u64].pickup_items = true
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        let center: marrow.Vec3d = marrow.Vec3d { x: 2.5f64, y: 64.25f64, z: 0.5f64 }
+        let frame_eid: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:item_frame", RHC_DIM, center, 0.25f32, 0.5f32, 0.0f32)
+        marrow.sim_set_entity_item(sim, frame_eid, marrow.ENTITY_HAND_MAIN, marrow.StackHandle {
+            key: resource.key_from_bits(stone_h), amount: 1i64, aux_val: 0u64,
+        })
+        let item_eid: ai.EntityId = marrow.sim_add_entity(sim, "minecraft:item", RHC_DIM, center, 0.125f32, 0.25f32, 0.0f32)
+        marrow.sim_set_entity_item(sim, item_eid, marrow.ENTITY_HAND_MAIN, marrow.StackHandle {
+            key: resource.key_from_bits(cobble_h), amount: 10i64, aux_val: 0u64,
+        })
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.entity_item(frame_eid, marrow.ENTITY_HAND_MAIN).amount == 1i64
+        assert marrow.WorldRead.entity_item(item_eid, marrow.ENTITY_HAND_MAIN).amount == 7i64
+        assert rhc_storage_get(cobble_k) == 5i64
+
+        // Now disk is 1000/1000: next tick takes 0.
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.entity_item(item_eid, marrow.ENTITY_HAND_MAIN).amount == 7i64
+        assert rhc_storage_get(cobble_k) == 5i64
+
+        // 10. Does not break a tracked Refined Storage node in front of it.
+        match rhk_try_claim_existing() {
+            .Ready { handle, persisted, slot } => {
+                let bv: RhkLiveBox = move slot
+                assert storage.StorageNetwork.extract(mut bv.state.world.storage, dirt_k, 10i64, true, false) == 10i64
+                bv.state.phase2.destructors[0u64].pickup_items = false
+                rhk_release_live_box(handle, persisted, move bv)
+            }
+            _ => assert false,
+        }
+        assert rhc_place_live(sim, 2i32, 64i32, 0i32, world_pool.FACE_UP, "cable", 0u32, 0u32)
+        marrow.WorldWrite.set_block(RHC_DIM, 2i32, 64i32, 0i32, 401u32)
+        let _: u64 = on_server_tick()
+        assert marrow.WorldRead.get_block(RHC_DIM, 2i32, 64i32, 0i32) == 401u32
+
+        on_shutdown()
+    }
+}
