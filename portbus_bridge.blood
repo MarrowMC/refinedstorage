@@ -94,6 +94,18 @@ priv fn rpb_endpoint_matches_node(pool: RsNodePool, ep: RsPortBusEndpoint) -> bo
     }
 }
 
+priv const RPB_DYN_PAGE_SLOTS: u64 = 64u64
+priv const RPB_DYN_MAX_SLOTS: u32 = 65535u32
+
+/// One aggregated non-empty resource entry observed on a `PORT_FLAG_DYNAMIC` `PortBus` endpoint.
+@derive(Copy, Eq)
+priv struct RsExtSlot {
+    pub key_bits: u64
+    pub hash: u64
+    pub meta: u32
+    pub amt: i64
+}
+
 /// Last synchronized snapshot for one `ExternalStorage` sidecar entry backed by `PortBus`.
 /// Item state maps to `w.nodes.ext_source_id[ei]` (the canonical config anchor); fluid state
 /// mounts its own `ExternalSource` under `fluid_sid` so permissions and capacities never merge.
@@ -107,6 +119,8 @@ priv struct RsExtPortState {
     pub item_key_bits: u64
     pub item_amt: i64
     pub item_cap: i64
+    pub item_dynamic: bool
+    pub item_slots: Vec<RsExtSlot>
     pub fluid_sid: u32
     pub fluid_sync_gen: u32
     pub fluid_gen: u64
@@ -115,6 +129,8 @@ priv struct RsExtPortState {
     pub fluid_key_bits: u64
     pub fluid_amt: i64
     pub fluid_cap: i64
+    pub fluid_dynamic: bool
+    pub fluid_slots: Vec<RsExtSlot>
 }
 
 priv fn rpb_ext_state_empty() -> RsExtPortState {
@@ -127,6 +143,8 @@ priv fn rpb_ext_state_empty() -> RsExtPortState {
         item_key_bits: 0u64
         item_amt: 0i64
         item_cap: 0i64
+        item_dynamic: false
+        item_slots: Vec.new<RsExtSlot>()
         fluid_sid: RS_NO_PAYLOAD
         fluid_sync_gen: 0u32
         fluid_gen: 0u64
@@ -135,7 +153,109 @@ priv fn rpb_ext_state_empty() -> RsExtPortState {
         fluid_key_bits: 0u64
         fluid_amt: 0i64
         fluid_cap: 0i64
+        fluid_dynamic: false
+        fluid_slots: Vec.new<RsExtSlot>()
     }
+}
+
+priv fn rpb_ext_slots_eq(a: [RsExtSlot], b: [RsExtSlot]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rpb_ext_slot_amt(slots: [RsExtSlot], key_bits: u64) -> i64 {
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if slots[i].key_bits == key_bits {
+            return slots[i].amt
+        }
+        i += 1u64
+    }
+    0i64
+}
+
+priv fn rpb_ext_slots_total(slots: [RsExtSlot]) -> i64 {
+    let total: i64 = 0i64
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if slots[i].amt > 0i64 {
+            total = resource.sat_add_i64(total, slots[i].amt)
+        }
+        i += 1u64
+    }
+    total
+}
+
+priv fn rpb_query_dynamic_slots(
+    np: world_pool.DimPos,
+    face: u8,
+    domain: u64,
+    fallback_cap: i64,
+) -> (Vec<RsExtSlot>, i64) needs { marrow.WorldRead } {
+    let page: [marrow.PortSlotView; 64] = [marrow.port_slot_view_empty(); 64]
+    let out: Vec<RsExtSlot> = Vec.new<RsExtSlot>()
+    let by_key: Map<u64, u64> = Map.new<u64, u64>()
+    let total_cap: i64 = 0i64
+    let saw_any: bool = false
+    let start: u32 = 0u32
+    while start < RPB_DYN_MAX_SLOTS {
+        let total_raw: u32 = marrow.WorldRead.port_slots_query(
+            np.dim, np.x, np.y, np.z, face, domain, start, mut page,
+        )
+        let total: u32 = if total_raw > RPB_DYN_MAX_SLOTS { RPB_DYN_MAX_SLOTS } else { total_raw }
+        if start >= total {
+            break
+        }
+        saw_any = true
+        let rem: u64 = (total - start).to_u64()
+        let n: u64 = if rem < RPB_DYN_PAGE_SLOTS { rem } else { RPB_DYN_PAGE_SLOTS }
+        let i: u64 = 0u64
+        while i < n {
+            let sv: marrow.PortSlotView = page[i]
+            if sv.capacity > 0i64 {
+                total_cap = resource.sat_add_i64(total_cap, sv.capacity)
+            }
+            if sv.resource_hash != 0u64 && sv.amount > 0i64 {
+                if rpb_key_from_port_domain(sv.resource_hash, sv.meta_id, domain) is .Some(rk) {
+                    let found_idx: u64 = by_key.get(rk.bits) ?? std.u64.MAX
+                    if found_idx < out.len() {
+                        out[found_idx].amt = resource.sat_add_i64(out[found_idx].amt, sv.amount)
+                    } else {
+                        let idx: u64 = out.len()
+                        out.push(RsExtSlot {
+                            key_bits: rk.bits
+                            hash: sv.resource_hash
+                            meta: sv.meta_id
+                            amt: sv.amount
+                        })
+                        by_key.insert(rk.bits, idx)
+                    }
+                }
+            }
+            i += 1u64
+        }
+        start += n.to_u32()
+        if start >= total {
+            break
+        }
+    }
+    let cap: i64 = if saw_any && total_cap > 0i64 {
+        total_cap
+    } else if fallback_cap > 0i64 {
+        fallback_cap
+    } else {
+        0i64
+    }
+    (out, cap)
 }
 
 /// Staged export stock tracking for one `Interface` sidecar entry on `PortBus`.
@@ -788,11 +908,44 @@ priv fn rpb_ext_state_entry(sync: RsPortBusSync, ei: u64, domain: u64) -> (u64, 
     }
 }
 
+priv fn rpb_ext_is_dynamic(sync: RsPortBusSync, ei: u64, domain: u64) -> bool {
+    if !sync.ext_states[ei].bound {
+        return false
+    }
+    if domain == marrow.PORT_DOMAIN_ITEM {
+        sync.ext_states[ei].item_dynamic
+    } else {
+        sync.ext_states[ei].fluid_dynamic
+    }
+}
+
+priv fn rpb_ext_entry_for_key(sync: RsPortBusSync, ei: u64, domain: u64, key_bits: u64) -> (u64, u64, u32, i64) {
+    if !sync.ext_states[ei].bound {
+        return (0u64, 0u64, 0u32, 0i64)
+    }
+    if rpb_ext_is_dynamic(sync, ei, domain) {
+        let slots: [RsExtSlot] = if domain == marrow.PORT_DOMAIN_ITEM {
+            sync.ext_states[ei].item_slots.view_of()
+        } else {
+            sync.ext_states[ei].fluid_slots.view_of()
+        }
+        let i: u64 = 0u64
+        while i < slots.len() {
+            if slots[i].key_bits == key_bits {
+                return (slots[i].key_bits, slots[i].hash, slots[i].meta, slots[i].amt)
+            }
+            i += 1u64
+        }
+        return (0u64, 0u64, 0u32, 0i64)
+    }
+    rpb_ext_state_entry(sync, ei, domain)
+}
+
 priv fn rpb_ext_synced_sum(sync: RsPortBusSync, key_bits: u64, domain: u64) -> i64 {
     let total: i64 = 0i64
     let ei: u64 = 0u64
     while ei < sync.ext_states.len() {
-        let (kb, _h, _m, amt): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
+        let (kb, _h, _m, amt): (u64, u64, u32, i64) = rpb_ext_entry_for_key(sync, ei, domain, key_bits)
         if kb == key_bits && amt > 0i64 {
             total = resource.sat_add_i64(total, amt)
         }
@@ -804,7 +957,7 @@ priv fn rpb_ext_synced_sum(sync: RsPortBusSync, key_bits: u64, domain: u64) -> i
 priv fn rpb_ext_has_raw(sync: RsPortBusSync, key: resource.ResourceKey, domain: u64) -> bool {
     let ei: u64 = 0u64
     while ei < sync.ext_states.len() {
-        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
+        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_entry_for_key(sync, ei, domain, key.bits)
         if kb == key.bits && amt > 0i64 && rpb_is_raw_wire(key, h, m) {
             return true
         }
@@ -823,7 +976,7 @@ priv fn rpb_ext_wire_of(
     let total: i64 = 0i64
     let ei: u64 = 0u64
     while ei < sync.ext_states.len() {
-        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
+        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_entry_for_key(sync, ei, domain, key_bits)
         if kb == key_bits && h == wire_hash && m == wire_meta && amt > 0i64 {
             total = resource.sat_add_i64(total, amt)
         }
@@ -841,7 +994,7 @@ priv fn rpb_ext_has_other_wire(
 ) -> bool {
     let ei: u64 = 0u64
     while ei < sync.ext_states.len() {
-        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
+        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_entry_for_key(sync, ei, domain, key_bits)
         if kb == key_bits && amt > 0i64 && (h != wire_hash || m != wire_meta) {
             return true
         }
@@ -901,7 +1054,7 @@ priv fn rpb_first_ext_raw_in_order(
             if si < w.storage.ext_sources.len() {
                 let sid: u32 = w.storage.ext_sources[si].ext_id
                 if rpb_find_ext_state_for_sid(w, sync, sid, domain) is .Some(ei) {
-                    let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
+                    let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_entry_for_key(sync, ei, domain, key.bits)
                     if kb == key.bits && amt > 0i64 && rpb_is_raw_wire(key, h, m) {
                         return .Some((h, m, rpb_ext_wire_of(sync, key.bits, domain, h, m)))
                     }
@@ -997,6 +1150,7 @@ priv fn rpb_plan_wire_insert(
     }
     let untracked_all: i64 = resource.sat_add_i64(untracked_int, ext_canon)
     let has_id: bool = pv.present
+        && (pv.flags & marrow.PORT_FLAG_DYNAMIC) == 0u32
         && pv.resource_hash != 0u64
         && (pv.amount > 0i64 || (pv.flags & marrow.PORT_FLAG_FILTERED) != 0u32)
     if has_id {
@@ -1061,7 +1215,7 @@ priv fn rpb_mask_ext_sources(
                 let sid: u32 = w.storage.ext_sources[si].ext_id
                 match rpb_find_ext_state_for_sid(w, sync, sid, domain) {
                     .Some(ei) => {
-                        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
+                        let (kb, h, m, amt): (u64, u64, u32, i64) = rpb_ext_entry_for_key(sync, ei, domain, key_bits)
                         kb == key_bits && amt > 0i64 && (h != wire_hash || m != wire_meta)
                     },
                     .None => false,
@@ -2015,7 +2169,7 @@ priv fn rpb_apply_ext_snapshot(
     nv_item: marrow.PortView,
     nv_fluid: marrow.PortView,
     force: bool,
-) -> bool {
+) -> bool needs { marrow.WorldRead } {
     let prev_bound: bool = sync.ext_states[ei].bound
     let prev_item_gen: u64 = sync.ext_states[ei].item_gen
     let prev_fluid_gen: u64 = sync.ext_states[ei].fluid_gen
@@ -2025,6 +2179,8 @@ priv fn rpb_apply_ext_snapshot(
     let prev_fluid_amt: i64 = sync.ext_states[ei].fluid_amt
     let prev_item_kb: u64 = sync.ext_states[ei].item_key_bits
     let prev_fluid_kb: u64 = sync.ext_states[ei].fluid_key_bits
+    let prev_item_dyn: bool = sync.ext_states[ei].item_dynamic
+    let prev_fluid_dyn: bool = sync.ext_states[ei].fluid_dynamic
     let prev_fluid_sid: u32 = sync.ext_states[ei].fluid_sid
     let prev_fluid_sgen: u32 = sync.ext_states[ei].fluid_sync_gen
 
@@ -2053,11 +2209,26 @@ priv fn rpb_apply_ext_snapshot(
         return true
     }
 
+    let item_dyn: bool = nv_item.present && (nv_item.flags & marrow.PORT_FLAG_DYNAMIC) != 0u32
+    let fluid_dyn: bool = nv_fluid.present && (nv_fluid.flags & marrow.PORT_FLAG_DYNAMIC) != 0u32
+    let np_opt: Option<world_pool.DimPos> = if (item_dyn || fluid_dyn) && ei < w.nodes.ext_node.len() {
+        let nu: u64 = w.nodes.ext_node[ei].to_u64()
+        world_pool.DimPos.offset(world_pool.DimPos.new(w.nodes.dim[nu], w.nodes.x[nu], w.nodes.y[nu], w.nodes.z[nu]), face)
+    } else {
+        .None
+    }
     let item_cap: i64 = if nv_item.present && nv_item.capacity > 0i64 { nv_item.capacity } else { 0i64 }
     let fluid_cap: i64 = if nv_fluid.present && nv_fluid.capacity > 0i64 { nv_fluid.capacity } else { 0i64 }
     let item_kb: u64 = 0u64
     let item_amt: i64 = 0i64
-    if nv_item.present && nv_item.amount > 0i64 {
+    let item_slots: Vec<RsExtSlot> = Vec.new<RsExtSlot>()
+    if item_dyn {
+        if np_opt is .Some(np) {
+            let (qs, qc): (Vec<RsExtSlot>, i64) = rpb_query_dynamic_slots(np, nv_item.face, marrow.PORT_DOMAIN_ITEM, item_cap)
+            item_slots = move qs
+            item_cap = qc
+        }
+    } else if nv_item.present && nv_item.amount > 0i64 {
         if rpb_key_from_port_domain(nv_item.resource_hash, nv_item.meta_id, marrow.PORT_DOMAIN_ITEM) is .Some(ik) {
             item_kb = ik.bits
             item_amt = nv_item.amount
@@ -2065,7 +2236,14 @@ priv fn rpb_apply_ext_snapshot(
     }
     let fluid_kb: u64 = 0u64
     let fluid_amt: i64 = 0i64
-    if nv_fluid.present && nv_fluid.amount > 0i64 {
+    let fluid_slots: Vec<RsExtSlot> = Vec.new<RsExtSlot>()
+    if fluid_dyn {
+        if np_opt is .Some(np) {
+            let (qs, qc): (Vec<RsExtSlot>, i64) = rpb_query_dynamic_slots(np, nv_fluid.face, marrow.PORT_DOMAIN_FLUID, fluid_cap)
+            fluid_slots = move qs
+            fluid_cap = qc
+        }
+    } else if nv_fluid.present && nv_fluid.amount > 0i64 {
         if rpb_key_from_port_domain(nv_fluid.resource_hash, nv_fluid.meta_id, marrow.PORT_DOMAIN_FLUID) is .Some(fk) {
             fluid_kb = fk.bits
             fluid_amt = nv_fluid.amount
@@ -2095,17 +2273,29 @@ priv fn rpb_apply_ext_snapshot(
     let item_changed: bool = force
         || !prev_bound
         || !w.nodes.ext_synced[ei]
+        || prev_item_dyn != item_dyn
         || prev_item_gen != ig
         || prev_item_cap != item_cap
         || prev_item_amt != item_amt
         || prev_item_kb != item_kb
+        || (item_dyn && !rpb_ext_slots_eq(sync.ext_states[ei].item_slots.view_of(), item_slots.view_of()))
 
     if item_changed {
-        let i_entries: [(u64, i64); 1] = [(item_kb, item_amt)]
-        let i_en: u64 = if item_kb != 0u64 && item_amt > 0i64 { 1u64 } else { 0u64 }
         let next_ig: u32 = wrap_inc_u32(w.nodes.ext_sync_gen[ei])
         w.nodes.ext_sync_gen[ei] = next_ig
-        let _ = storage.StorageNetwork.sync_external(mut w.storage, item_sid, next_ig, i_entries[0u64..i_en])
+        if item_dyn {
+            let i_vec: Vec<(u64, i64)> = Vec.with_capacity<(u64, i64)>(item_slots.len())
+            let si: u64 = 0u64
+            while si < item_slots.len() {
+                i_vec.push((item_slots[si].key_bits, item_slots[si].amt))
+                si += 1u64
+            }
+            let _ = storage.StorageNetwork.sync_external(mut w.storage, item_sid, next_ig, i_vec.view_of())
+        } else {
+            let i_entries: [(u64, i64); 1] = [(item_kb, item_amt)]
+            let i_en: u64 = if item_kb != 0u64 && item_amt > 0i64 { 1u64 } else { 0u64 }
+            let _ = storage.StorageNetwork.sync_external(mut w.storage, item_sid, next_ig, i_entries[0u64..i_en])
+        }
     }
 
     let next_fluid_sid: u32 = prev_fluid_sid
@@ -2155,20 +2345,32 @@ priv fn rpb_apply_ext_snapshot(
                 || !prev_bound
                 || newly_mounted
                 || !w.nodes.ext_synced[ei]
+                || prev_fluid_dyn != fluid_dyn
                 || prev_fluid_gen != fg
                 || prev_fluid_cap != fluid_cap
                 || prev_fluid_amt != fluid_amt
                 || prev_fluid_kb != fluid_kb
+                || (fluid_dyn && !rpb_ext_slots_eq(sync.ext_states[ei].fluid_slots.view_of(), fluid_slots.view_of()))
             if fluid_changed {
-                let f_entries: [(u64, i64); 1] = [(fluid_kb, fluid_amt)]
-                let f_en: u64 = if fluid_kb != 0u64 && fluid_amt > 0i64 { 1u64 } else { 0u64 }
                 next_fluid_sgen = wrap_inc_u32(next_fluid_sgen)
-                let _ = storage.StorageNetwork.sync_external(
-                    mut w.storage,
-                    fsid,
-                    next_fluid_sgen,
-                    f_entries[0u64..f_en],
-                )
+                if fluid_dyn {
+                    let f_vec: Vec<(u64, i64)> = Vec.with_capacity<(u64, i64)>(fluid_slots.len())
+                    let si: u64 = 0u64
+                    while si < fluid_slots.len() {
+                        f_vec.push((fluid_slots[si].key_bits, fluid_slots[si].amt))
+                        si += 1u64
+                    }
+                    let _ = storage.StorageNetwork.sync_external(mut w.storage, fsid, next_fluid_sgen, f_vec.view_of())
+                } else {
+                    let f_entries: [(u64, i64); 1] = [(fluid_kb, fluid_amt)]
+                    let f_en: u64 = if fluid_kb != 0u64 && fluid_amt > 0i64 { 1u64 } else { 0u64 }
+                    let _ = storage.StorageNetwork.sync_external(
+                        mut w.storage,
+                        fsid,
+                        next_fluid_sgen,
+                        f_entries[0u64..f_en],
+                    )
+                }
             }
         }
     } else if prev_fluid_sid != RS_NO_PAYLOAD {
@@ -2191,19 +2393,23 @@ priv fn rpb_apply_ext_snapshot(
         bound: true
         face: face
         item_gen: ig
-        item_hash: if item_amt > 0i64 { nv_item.resource_hash } else { 0u64 }
-        item_meta: if item_amt > 0i64 { nv_item.meta_id } else { 0u32 }
+        item_hash: if !item_dyn && item_amt > 0i64 { nv_item.resource_hash } else { 0u64 }
+        item_meta: if !item_dyn && item_amt > 0i64 { nv_item.meta_id } else { 0u32 }
         item_key_bits: item_kb
         item_amt: item_amt
         item_cap: item_cap
+        item_dynamic: item_dyn
+        item_slots: move item_slots
         fluid_sid: next_fluid_sid
         fluid_sync_gen: next_fluid_sgen
         fluid_gen: fg
-        fluid_hash: if fluid_amt > 0i64 { nv_fluid.resource_hash } else { 0u64 }
-        fluid_meta: if fluid_amt > 0i64 { nv_fluid.meta_id } else { 0u32 }
+        fluid_hash: if !fluid_dyn && fluid_amt > 0i64 { nv_fluid.resource_hash } else { 0u64 }
+        fluid_meta: if !fluid_dyn && fluid_amt > 0i64 { nv_fluid.meta_id } else { 0u32 }
         fluid_key_bits: fluid_kb
         fluid_amt: fluid_amt
         fluid_cap: fluid_cap
+        fluid_dynamic: fluid_dyn
+        fluid_slots: move fluid_slots
     }
     true
 }
@@ -2238,11 +2444,58 @@ priv fn rpb_ledger_holds_only(net: storage.StorageNetwork, sid: u32, key_bits: u
             || resource.StorageLedger.get(net.ext_sources[si].ledger, resource.key_from_bits(key_bits)) == amount)
 }
 
+priv fn rpb_collect_ledger_additions_slots(
+    ledger: resource.StorageLedger,
+    rec_slots: [RsExtSlot],
+    mut out: Vec<(u64, i64)>,
+) {
+    let lcap: u64 = ledger.keys.len()
+    let b: u64 = 0u64
+    while b < lcap {
+        let kb: u64 = ledger.keys[b]
+        if ledger_slot_is_live(kb) {
+            let src_amt: i64 = ledger.amounts[b]
+            let prev: i64 = rpb_ext_slot_amt(rec_slots, kb)
+            if src_amt > prev {
+                out.push((kb, src_amt - prev))
+            }
+        }
+        b += 1u64
+    }
+}
+
+priv fn rpb_ledger_matches_slots(net: storage.StorageNetwork, sid: u32, slots: [RsExtSlot]) -> bool {
+    let .Some(si) = find_ext_source_idx(net, sid) else {
+        return true
+    }
+    let want_total: i64 = rpb_ext_slots_total(slots)
+    if resource.StorageLedger.total_amount(net.ext_sources[si].ledger) != want_total {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if resource.StorageLedger.get(net.ext_sources[si].ledger, resource.key_from_bits(slots[i].key_bits)) != slots[i].amt {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
 priv fn rpb_ext_is_settled(w: RsWorld, sync: RsPortBusSync, ei: u64) -> bool {
     let item_sid: u32 = w.nodes.ext_source_id[ei]
     let fluid_sid: u32 = sync.ext_states[ei].fluid_sid
-    rpb_ledger_holds_only(w.storage, item_sid, sync.ext_states[ei].item_key_bits, sync.ext_states[ei].item_amt)
-        && rpb_ledger_holds_only(w.storage, fluid_sid, sync.ext_states[ei].fluid_key_bits, sync.ext_states[ei].fluid_amt)
+    let item_ok: bool = if sync.ext_states[ei].item_dynamic {
+        rpb_ledger_matches_slots(w.storage, item_sid, sync.ext_states[ei].item_slots.view_of())
+    } else {
+        rpb_ledger_holds_only(w.storage, item_sid, sync.ext_states[ei].item_key_bits, sync.ext_states[ei].item_amt)
+    }
+    let fluid_ok: bool = if sync.ext_states[ei].fluid_dynamic {
+        rpb_ledger_matches_slots(w.storage, fluid_sid, sync.ext_states[ei].fluid_slots.view_of())
+    } else {
+        rpb_ledger_holds_only(w.storage, fluid_sid, sync.ext_states[ei].fluid_key_bits, sync.ext_states[ei].fluid_amt)
+    }
+    item_ok && fluid_ok
 }
 
 // Settles one mount with its neighbour, also when the node is off or gone: what it owes stays owed.
@@ -2276,10 +2529,14 @@ priv fn rpb_flush_ext_record(
 
     let nv_item: marrow.PortView = marrow.WorldRead.port_query_neighbor(dim, x, y, z, face, marrow.PORT_DOMAIN_ITEM)
     let nv_fluid: marrow.PortView = marrow.WorldRead.port_query_neighbor(dim, x, y, z, face, marrow.PORT_DOMAIN_FLUID)
+    let rec_item_dyn: bool = sync.ext_states[ei].item_dynamic
+    let rec_item_slots: Vec<RsExtSlot> = if rec_item_dyn { sync.ext_states[ei].item_slots.clone() } else { Vec.new<RsExtSlot>() }
     let rec_item_amt: i64 = sync.ext_states[ei].item_amt
     let rec_item_kb: u64 = sync.ext_states[ei].item_key_bits
     let rec_item_hash: u64 = sync.ext_states[ei].item_hash
     let rec_item_meta: u32 = sync.ext_states[ei].item_meta
+    let rec_fluid_dyn: bool = sync.ext_states[ei].fluid_dynamic
+    let rec_fluid_slots: Vec<RsExtSlot> = if rec_fluid_dyn { sync.ext_states[ei].fluid_slots.clone() } else { Vec.new<RsExtSlot>() }
     let rec_fluid_amt: i64 = sync.ext_states[ei].fluid_amt
     let rec_fluid_kb: u64 = sync.ext_states[ei].fluid_key_bits
     let rec_fluid_hash: u64 = sync.ext_states[ei].fluid_hash
@@ -2289,7 +2546,33 @@ priv fn rpb_flush_ext_record(
 
     // 1. Apply network-side removals (ledger dropped below last synced snapshot) and record any
     //    unconfirmed physical debit shortfall so callers never export unextracted amounts.
-    if rec_item_amt > 0i64 && rec_item_kb != 0u64 && has_item_src {
+    if rec_item_dyn && has_item_src {
+        if find_ext_source_idx(w.storage, item_sid) is .Some(isi) {
+            let si: u64 = 0u64
+            while si < rec_item_slots.len() {
+                let rs_s: RsExtSlot = rec_item_slots[si]
+                let src_amt: i64 = resource.StorageLedger.get(
+                    w.storage.ext_sources[isi].ledger,
+                    resource.key_from_bits(rs_s.key_bits),
+                )
+                if src_amt < rs_s.amt {
+                    let need: i64 = rs_s.amt - src_amt
+                    let got_raw: i64 = if nv_item.present {
+                        marrow.WorldWrite.port_extract(np.dim, np.x, np.y, np.z, nv_item.face, marrow.PORT_DOMAIN_ITEM, rs_s.hash, rs_s.meta, need, false)
+                    } else {
+                        0i64
+                    }
+                    let got: i64 = if got_raw <= 0i64 { 0i64 } else if got_raw < need { got_raw } else { need }
+                    if got > 0i64 { did_io = true }
+                    if got < need {
+                        had_shortfall = true
+                        sync.scratch_shortfalls.push((rs_s.key_bits, need - got))
+                    }
+                }
+                si += 1u64
+            }
+        }
+    } else if rec_item_amt > 0i64 && rec_item_kb != 0u64 && has_item_src {
         if find_ext_source_idx(w.storage, item_sid) is .Some(isi) {
             let src_amt: i64 = resource.StorageLedger.get(
                 w.storage.ext_sources[isi].ledger,
@@ -2324,7 +2607,33 @@ priv fn rpb_flush_ext_record(
             }
         }
     }
-    if rec_fluid_amt > 0i64 && rec_fluid_kb != 0u64 && has_fluid_src {
+    if rec_fluid_dyn && has_fluid_src {
+        if find_ext_source_idx(w.storage, fluid_sid) is .Some(fsi) {
+            let si: u64 = 0u64
+            while si < rec_fluid_slots.len() {
+                let rs_s: RsExtSlot = rec_fluid_slots[si]
+                let src_amt: i64 = resource.StorageLedger.get(
+                    w.storage.ext_sources[fsi].ledger,
+                    resource.key_from_bits(rs_s.key_bits),
+                )
+                if src_amt < rs_s.amt {
+                    let need: i64 = rs_s.amt - src_amt
+                    let got_raw: i64 = if nv_fluid.present {
+                        marrow.WorldWrite.port_extract(np.dim, np.x, np.y, np.z, nv_fluid.face, marrow.PORT_DOMAIN_FLUID, rs_s.hash, rs_s.meta, need, false)
+                    } else {
+                        0i64
+                    }
+                    let got: i64 = if got_raw <= 0i64 { 0i64 } else if got_raw < need { got_raw } else { need }
+                    if got > 0i64 { did_io = true }
+                    if got < need {
+                        had_shortfall = true
+                        sync.scratch_shortfalls.push((rs_s.key_bits, need - got))
+                    }
+                }
+                si += 1u64
+            }
+        }
+    } else if rec_fluid_amt > 0i64 && rec_fluid_kb != 0u64 && has_fluid_src {
         if find_ext_source_idx(w.storage, fluid_sid) is .Some(fsi) {
             let src_amt: i64 = resource.StorageLedger.get(
                 w.storage.ext_sources[fsi].ledger,
@@ -2364,22 +2673,30 @@ priv fn rpb_flush_ext_record(
     sync.scratch_additions.clear()
     if has_item_src {
         if find_ext_source_idx(w.storage, item_sid) is .Some(isi) {
-            rpb_collect_ledger_additions(
-                w.storage.ext_sources[isi].ledger,
-                rec_item_kb,
-                rec_item_amt,
-                mut sync.scratch_additions,
-            )
+            if rec_item_dyn {
+                rpb_collect_ledger_additions_slots(w.storage.ext_sources[isi].ledger, rec_item_slots.view_of(), mut sync.scratch_additions)
+            } else {
+                rpb_collect_ledger_additions(
+                    w.storage.ext_sources[isi].ledger,
+                    rec_item_kb,
+                    rec_item_amt,
+                    mut sync.scratch_additions,
+                )
+            }
         }
     }
     if has_fluid_src {
         if find_ext_source_idx(w.storage, fluid_sid) is .Some(fsi) {
-            rpb_collect_ledger_additions(
-                w.storage.ext_sources[fsi].ledger,
-                rec_fluid_kb,
-                rec_fluid_amt,
-                mut sync.scratch_additions,
-            )
+            if rec_fluid_dyn {
+                rpb_collect_ledger_additions_slots(w.storage.ext_sources[fsi].ledger, rec_fluid_slots.view_of(), mut sync.scratch_additions)
+            } else {
+                rpb_collect_ledger_additions(
+                    w.storage.ext_sources[fsi].ledger,
+                    rec_fluid_kb,
+                    rec_fluid_amt,
+                    mut sync.scratch_additions,
+                )
+            }
         }
     }
 
@@ -2860,7 +3177,7 @@ priv fn rpb_close_ext_sources_of_others(
     while si < w.storage.ext_sources.len() {
         if rpb_find_ext_state_for_sid(w, sync, w.storage.ext_sources[si].ext_id, domain) is .Some(ei) {
             let (held, _, _, amount): (u64, u64, u32, i64) = rpb_ext_state_entry(sync, ei, domain)
-            if amount > 0i64 && held != key_bits {
+            if !rpb_ext_is_dynamic(sync, ei, domain) && amount > 0i64 && held != key_bits {
                 closed.push((si, w.storage.ext_sources[si].access_mode))
                 w.storage.ext_sources[si].access_mode = 0u8
             }
@@ -2874,34 +3191,34 @@ priv fn rpb_close_ext_sources_of_others(
 // 4. Importer (Item & Fluid) with vanilla storage_transfer fallback
 // ---------------------------------------------------------------------------
 
-priv fn rpb_import_from_port_domain(
+priv fn rpb_import_one_port_entry(
     mut w: RsWorld,
     mut sync: RsPortBusSync,
     ii: u64,
     up: UpgradeSet,
     np: world_pool.DimPos,
-    nv: marrow.PortView,
+    port_face: u8,
+    res_hash: u64,
+    res_meta: u32,
+    res_amt: i64,
     domain: u64,
     budget: i64,
     mut stats: RsPortBusTickStats,
 ) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
-    if !nv.present || nv.amount <= 0i64 || budget <= 0i64 {
+    if res_amt <= 0i64 || budget <= 0i64 {
         return 0i64
     }
-    if (nv.access & marrow.PORT_ACCESS_EXTRACT) == 0u8 || (nv.flags & marrow.PORT_FLAG_LOCKED) != 0u32 {
-        return 0i64
-    }
-    let .Some(rk) = rpb_key_from_port_domain(nv.resource_hash, nv.meta_id, domain) else {
+    let .Some(rk) = rpb_key_from_port_domain(res_hash, res_meta, domain) else {
         return 0i64
     }
     let empty_tags: [u32; 1] = [0u32; 1]
-    if !resource.matches(w.nodes.imp_filter[ii], resource.stack_new(rk, nv.amount), empty_tags[0u64..0u64]) {
+    if !resource.matches(w.nodes.imp_filter[ii], resource.stack_new(rk, res_amt), empty_tags[0u64..0u64]) {
         return 0i64
     }
-    let want: i64 = min_i64(budget, nv.amount)
+    let want: i64 = min_i64(budget, res_amt)
     if ii < w.nodes.imp_regulators.len() {
         if find_regulator_for_key(w.nodes.imp_regulators[ii], rk) is .Some((min_keep, _rm)) {
-            let surplus: i64 = if nv.amount > min_keep { nv.amount - min_keep } else { 0i64 }
+            let surplus: i64 = if res_amt > min_keep { res_amt - min_keep } else { 0i64 }
             want = min_i64(want, surplus)
         }
     }
@@ -2925,10 +3242,10 @@ priv fn rpb_import_from_port_domain(
         np.x,
         np.y,
         np.z,
-        nv.face,
+        port_face,
         domain,
-        nv.resource_hash,
-        nv.meta_id,
+        res_hash,
+        res_meta,
         want_pull,
         false,
     )
@@ -2945,7 +3262,7 @@ priv fn rpb_import_from_port_domain(
         0i64
     }
     if stored > 0i64 {
-        rpb_record_raw_stock(mut sync, rk, domain, nv.resource_hash, nv.meta_id, stored)
+        rpb_record_raw_stock(mut sync, rk, domain, res_hash, res_meta, stored)
     }
     let leftover: i64 = rem_store - stored
     let voided: i64 = 0i64
@@ -2959,10 +3276,10 @@ priv fn rpb_import_from_port_domain(
                 np.x,
                 np.y,
                 np.z,
-                nv.face,
+                port_face,
                 domain,
-                nv.resource_hash,
-                nv.meta_id,
+                res_hash,
+                res_meta,
                 leftover,
                 false,
             )
@@ -2978,6 +3295,46 @@ priv fn rpb_import_from_port_domain(
     let net_moved: i64 = arrived + stored + voided
     rpb_record_import(mut stats, domain, arrived + stored)
     net_moved
+}
+
+priv fn rpb_import_from_port_domain(
+    mut w: RsWorld,
+    mut sync: RsPortBusSync,
+    ii: u64,
+    up: UpgradeSet,
+    np: world_pool.DimPos,
+    nv: marrow.PortView,
+    domain: u64,
+    budget: i64,
+    mut stats: RsPortBusTickStats,
+) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !nv.present || budget <= 0i64 {
+        return 0i64
+    }
+    if (nv.access & marrow.PORT_ACCESS_EXTRACT) == 0u8 || (nv.flags & marrow.PORT_FLAG_LOCKED) != 0u32 {
+        return 0i64
+    }
+    if (nv.flags & marrow.PORT_FLAG_DYNAMIC) != 0u32 {
+        let (slots, _cap): (Vec<RsExtSlot>, i64) = rpb_query_dynamic_slots(np, nv.face, domain, nv.capacity)
+        let rem_budget: i64 = budget
+        let total_moved: i64 = 0i64
+        let si: u64 = 0u64
+        while si < slots.len() && rem_budget > 0i64 {
+            let s: RsExtSlot = slots[si]
+            let m: i64 = rpb_import_one_port_entry(
+                mut w, mut sync, ii, up, np, nv.face, s.hash, s.meta, s.amt, domain, rem_budget, mut stats,
+            )
+            if m > 0i64 {
+                total_moved = resource.sat_add_i64(total_moved, m)
+                rem_budget = if m >= rem_budget { 0i64 } else { rem_budget - m }
+            }
+            si += 1u64
+        }
+        return total_moved
+    }
+    rpb_import_one_port_entry(
+        mut w, mut sync, ii, up, np, nv.face, nv.resource_hash, nv.meta_id, nv.amount, domain, budget, mut stats,
+    )
 }
 
 priv fn rpb_import_from_vanilla(
@@ -3178,40 +3535,58 @@ priv fn rpb_step_importers(
 // 5. Exporter (Item & Fluid) with vanilla storage_transfer fallback
 // ---------------------------------------------------------------------------
 
+priv fn rpb_count_port_matching(
+    np: world_pool.DimPos,
+    nv: marrow.PortView,
+    key: resource.ResourceKey,
+    match_meta: bool,
+) -> i64 needs { marrow.WorldRead } {
+    if !nv.present {
+        return 0i64
+    }
+    if (nv.flags & marrow.PORT_FLAG_DYNAMIC) != 0u32 {
+        let (slots, _cap): (Vec<RsExtSlot>, i64) = rpb_query_dynamic_slots(np, nv.face, nv.domain, nv.capacity)
+        let total: i64 = 0i64
+        let i: u64 = 0u64
+        while i < slots.len() {
+            if resource.key_matches(resource.key_from_bits(slots[i].key_bits), key, match_meta) {
+                total = resource.sat_add_i64(total, slots[i].amt)
+            }
+            i += 1u64
+        }
+        return total
+    }
+    if nv.amount > 0i64 {
+        match rpb_key_from_port_domain(nv.resource_hash, nv.meta_id, nv.domain) {
+            .Some(nk) => if resource.key_matches(nk, key, match_meta) { nv.amount } else { 0i64 },
+            .None => 0i64,
+        }
+    } else {
+        0i64
+    }
+}
+
 priv fn rpb_exporter_want_port(
     nodes: RsNodePool,
     ei: u64,
     up: UpgradeSet,
     key: resource.ResourceKey,
     match_meta: bool,
+    np: world_pool.DimPos,
     nv: marrow.PortView,
     budget: i64,
-) -> i64 {
+) -> i64 needs { marrow.WorldRead } {
     let want: i64 = budget
     let has_reg_slots: bool = ei < nodes.exp_regulators.len()
         && count_regulator_slots(nodes.exp_regulators[ei]) > 0u32
     if has_reg_slots {
         if find_regulator_for_key(nodes.exp_regulators[ei], key) is .Some((max_keep, rm)) {
-            let have: i64 = if nv.present && nv.amount > 0i64 {
-                match rpb_key_from_port_domain(nv.resource_hash, nv.meta_id, nv.domain) {
-                    .Some(nk) => if resource.key_matches(nk, key, rm) { nv.amount } else { 0i64 },
-                    .None => 0i64,
-                }
-            } else {
-                0i64
-            }
+            let have: i64 = rpb_count_port_matching(np, nv, key, rm)
             want = if have < max_keep { min_i64(want, max_keep - have) } else { 0i64 }
         }
     } else if up.regulator {
         let reg_target: i64 = nodes.exp_regulator_target[ei]
-        let have: i64 = if nv.present && nv.amount > 0i64 {
-            match rpb_key_from_port_domain(nv.resource_hash, nv.meta_id, nv.domain) {
-                .Some(nk) => if resource.key_matches(nk, key, match_meta) { nv.amount } else { 0i64 },
-                .None => 0i64,
-            }
-        } else {
-            0i64
-        }
+        let have: i64 = rpb_count_port_matching(np, nv, key, match_meta)
         want = if have < reg_target { min_i64(want, reg_target - have) } else { 0i64 }
     }
     want
@@ -3291,6 +3666,7 @@ priv fn rpb_step_exporters(
                                                     up,
                                                     key,
                                                     match_meta,
+                                                    np,
                                                     nv,
                                                     dom_budget,
                                                 )

@@ -2416,3 +2416,186 @@ test "an External Storage turned to a twin block pays the first block and then t
         di += 1u64
     }
 }
+
+priv struct PbtDynStore {
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub face: u8
+    pub slots: Vec<marrow.PortSlotView>
+}
+
+priv layer PbtDynWorldWrite(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    store: std.sync.Shared<std.sync.Mutex<PbtDynStore>>,
+): marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn port_insert(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64, simulate: bool) -> i64 {
+        let (matched, moved, snap): (bool, i64, Vec<marrow.PortSlotView>) = std.sync.Shared.with_mutex<PbtDynStore, (bool, i64, Vec<marrow.PortSlotView>)>(store, |mut st: PbtDynStore| -> (bool, i64, Vec<marrow.PortSlotView>) {
+            if dim != 0i32 || x != st.x || y != st.y || z != st.z || domain != marrow.PORT_DOMAIN_ITEM {
+                return (false, 0i64, Vec.new<marrow.PortSlotView>())
+            }
+            let rem: i64 = amount
+            let put: i64 = 0i64
+            let i: u64 = 0u64
+            while i < st.slots.len() && rem > 0i64 {
+                if st.slots[i].resource_hash == resource_hash && st.slots[i].meta_id == meta_id {
+                    let room: i64 = st.slots[i].capacity - st.slots[i].amount
+                    if room > 0i64 {
+                        let take: i64 = if rem < room { rem } else { room }
+                        if !simulate { st.slots[i].amount += take }
+                        put += take
+                        rem -= take
+                    }
+                }
+                i += 1u64
+            }
+            let j: u64 = 0u64
+            while j < st.slots.len() && rem > 0i64 {
+                if st.slots[j].resource_hash == 0u64 && st.slots[j].amount == 0i64 {
+                    let room: i64 = st.slots[j].capacity
+                    if room > 0i64 {
+                        let take: i64 = if rem < room { rem } else { room }
+                        if !simulate {
+                            st.slots[j].resource_hash = resource_hash
+                            st.slots[j].meta_id = meta_id
+                            st.slots[j].amount = take
+                        }
+                        put += take
+                        rem -= take
+                    }
+                }
+                j += 1u64
+            }
+            let cp: Vec<marrow.PortSlotView> = if !simulate && put > 0i64 { st.slots.clone() } else { Vec.new<marrow.PortSlotView>() }
+            (true, put, cp)
+        })
+        if matched {
+            if !simulate && moved > 0i64 {
+                marrow.sim_set_dynamic_port_slots(sim, dim, x, y, z, face, domain, snap.view_of())
+            }
+            return moved
+        }
+        provide { marrow.SimHost(sim) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
+    }
+    fn port_extract(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, max_amount: i64, simulate: bool) -> i64 {
+        let (matched, moved, snap): (bool, i64, Vec<marrow.PortSlotView>) = std.sync.Shared.with_mutex<PbtDynStore, (bool, i64, Vec<marrow.PortSlotView>)>(store, |mut st: PbtDynStore| -> (bool, i64, Vec<marrow.PortSlotView>) {
+            if dim != 0i32 || x != st.x || y != st.y || z != st.z || domain != marrow.PORT_DOMAIN_ITEM {
+                return (false, 0i64, Vec.new<marrow.PortSlotView>())
+            }
+            let rem: i64 = max_amount
+            let got: i64 = 0i64
+            let i: u64 = 0u64
+            while i < st.slots.len() && rem > 0i64 {
+                if st.slots[i].resource_hash == resource_hash && st.slots[i].meta_id == meta_id && st.slots[i].amount > 0i64 {
+                    let take: i64 = if rem < st.slots[i].amount { rem } else { st.slots[i].amount }
+                    if !simulate {
+                        st.slots[i].amount -= take
+                        if st.slots[i].amount == 0i64 { st.slots[i].resource_hash = 0u64 }
+                    }
+                    got += take
+                    rem -= take
+                }
+                i += 1u64
+            }
+            let cp: Vec<marrow.PortSlotView> = if !simulate && got > 0i64 { st.slots.clone() } else { Vec.new<marrow.PortSlotView>() }
+            (true, got, cp)
+        })
+        if matched {
+            if !simulate && moved > 0i64 {
+                marrow.sim_set_dynamic_port_slots(sim, dim, x, y, z, face, domain, snap.view_of())
+            }
+            return moved
+        }
+        provide { marrow.SimHost(sim) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
+    }
+    ..
+}
+
+test "issue_29_dynamic_port_slots_query_pagination_and_io" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+
+    // 70-slot dynamic endpoint (spans 2 pages of 64) with header amount == 0 (typical drawer controller).
+    let k0: resource.ResourceKey = pbt_item(101u32)
+    let k65: resource.ResourceKey = pbt_item(165u32)
+    let k_new: resource.ResourceKey = pbt_item(202u32)
+    let init_slots: Vec<marrow.PortSlotView> = Vec.with_capacity<marrow.PortSlotView>(70u64)
+    let i: u64 = 0u64
+    while i < 70u64 {
+        let rh: u64 = if i == 0u64 { k0.bits } else if i == 65u64 || i == 66u64 { k65.bits } else { 0u64 }
+        let amt: i64 = if i == 0u64 { 20i64 } else if i == 65u64 { 12i64 } else if i == 66u64 { 8i64 } else { 0i64 }
+        init_slots.push(marrow.PortSlotView {
+            resource_hash: rh,
+            amount: amt,
+            capacity: 100i64,
+            meta_id: 0u32,
+            flags: marrow.PORT_FLAG_DYNAMIC,
+        })
+        i += 1u64
+    }
+    let ep_key: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 95i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(sim, ep_key, SLOT_EIO, marrow.PORT_ACCESS_BOTH, 0u64, 0u32, 0i64, 100i64, marrow.PORT_FLAG_DYNAMIC)
+    marrow.sim_set_dynamic_port_slots(sim, 0i32, 1i32, 64i32, 95i32, mesh.FACE_WEST, marrow.PORT_DOMAIN_ITEM, init_slots.view_of())
+
+    let store = std.sync.Shared.new_mutex<PbtDynStore>(PbtDynStore { x: 1i32, y: 64i32, z: 95i32, face: mesh.FACE_WEST, slots: move init_slots })
+    defer std.sync.Shared.release_mutex(move store)
+
+    // 1. ExternalStorage sees slot 0 AND aggregated page-2 slots 65+66 (12 + 8 = 20), and flushes both debit and insert.
+    let (w, _, _): (RsWorld, u32, u32) = pbt_basic_world(1000i64, 1000i64)
+    let ext: u32 = RsNodePool.add_external_storage(mut w.nodes, 0i32, 0i32, 64i32, 95i32, RS_COLOR_GRAY, RS_NO_PAYLOAD, RS_NO_PAYLOAD, 10i32, storage.ACCESS_BOTH)
+    assert RsNodePool.set_node_facing(mut w.nodes, ext, world_pool.FACE_EAST)
+    RsWorld.rebuild_network_graph(mut w)
+    let ci: u64 = 0u64
+    while ci < w.graph.comp_powered.len() { w.graph.comp_powered[ci] = true; ci += 1u64 }
+    let sync: RsPortBusSync = RsPortBusSync.new()
+    marrow.sim_set_active_mod_slot(sim, SLOT_RS2)
+
+    provide { marrow.SimHost(sim) } {
+        provide { PbtDynWorldWrite(sim, store) } {
+            let _ = rs_step_portbus_io(mut w, mut sync)
+        }
+    }
+    assert storage.StorageNetwork.available(w.storage, k0) == 20i64
+    assert storage.StorageNetwork.available(w.storage, k65) == 20i64
+
+    // Withdraw 5 of k65 (page 2) and insert 7 of k_new (priority 10 routes to ExternalStorage).
+    assert storage.StorageNetwork.extract(mut w.storage, k65, 5i64, true, false) == 5i64
+    assert storage.StorageNetwork.insert(mut w.storage, k_new, 7i64, false) == 7i64
+    provide { marrow.SimHost(sim) } {
+        provide { PbtDynWorldWrite(sim, store) } {
+            let _ = rs_step_portbus_io(mut w, mut sync)
+        }
+    }
+    let (s65_rem, s_new_amt): (i64, i64) = std.sync.Shared.with_mutex<PbtDynStore, (i64, i64)>(store, |mut st: PbtDynStore| -> (i64, i64) {
+        (st.slots[65u64].amount + st.slots[66u64].amount, st.slots[1u64].amount)
+    })
+    assert s65_rem == 15i64
+    assert s_new_amt == 7i64
+
+    // 2. Importer with whitelist [k65] skips slot 0 (k0) and pulls from page-2 slot 65 even when PortView.amount == 0.
+    let (wi, _, _): (RsWorld, u32, u32) = pbt_basic_world(1000i64, 1000i64)
+    let imp: u32 = RsNodePool.add_importer(mut wi.nodes, 0i32, 0i32, 64i32, 95i32, RS_COLOR_GRAY, RS_NO_PAYLOAD)
+    assert RsNodePool.set_node_facing(mut wi.nodes, imp, world_pool.FACE_EAST)
+    let ii: u64 = wi.nodes.imp_node.len() - 1u64
+    wi.nodes.imp_filter[ii].mode = resource.FilterMode.Whitelist
+    wi.nodes.imp_filter[ii].keys.push(k65)
+    RsWorld.rebuild_network_graph(mut wi)
+    let ci2: u64 = 0u64
+    while ci2 < wi.graph.comp_powered.len() { wi.graph.comp_powered[ci2] = true; ci2 += 1u64 }
+    let sync_i: RsPortBusSync = RsPortBusSync.new()
+    provide { marrow.SimHost(sim) } {
+        provide { PbtDynWorldWrite(sim, store) } {
+            let _ = rs_step_portbus_io(mut wi, mut sync_i)
+        }
+    }
+    assert storage.StorageNetwork.available(wi.storage, k65) == 1i64
+    assert storage.StorageNetwork.available(wi.storage, k0) == 0i64
+
+    // 3. Exporter regulator counts k65 across page-2 dynamic slots (now 14 remaining).
+    let np: world_pool.DimPos = world_pool.DimPos.new(0i32, 1i32, 64i32, 95i32)
+    provide { marrow.SimHost(sim) } {
+        let nv: marrow.PortView = marrow.WorldRead.port_query_neighbor(0i32, 0i32, 64i32, 95i32, world_pool.FACE_EAST, marrow.PORT_DOMAIN_ITEM)
+        assert nv.present && (nv.flags & marrow.PORT_FLAG_DYNAMIC) != 0u32
+        assert rpb_count_port_matching(np, nv, k65, true) == 14i64
+    }
+}
