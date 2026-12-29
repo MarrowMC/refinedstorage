@@ -22,5 +22,6 @@ Package {
         Dep { name: "pack", caps: [] },
         Dep { name: "world_pool", caps: [] },
         Dep { name: "image", caps: [] },
+        Dep { name: "ai", caps: [] },
     ]
 }
