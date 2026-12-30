@@ -89,7 +89,7 @@ test "wireless range grows with upgrades and stops at dimensions and inactive tr
         assert !in_wireless_range(arr, 0i32, 10i32, 64i32 - r_i32 - 1i32, -20i32)
         // Wrong dimension fails for non-creative.
         assert !in_wireless_range(arr, -1i32, 10i32, 64i32, -20i32)
-        assert WirelessTransmitter.energy_drain(tx) == 8i64 + up.to_i64() * 8i64
+        assert WirelessTransmitter.energy_drain(tx) == 16i64 + up.to_i64() * 8i64
         up += 1u8
     }
 
@@ -137,7 +137,11 @@ test "wireless range grows with upgrades and stops at dimensions and inactive tr
     assert wireless_total_energy(mixed) == WIRELESS_TX_BASE_ENERGY
 }
 
-test "a network link costs energy by distance, or a flat amount across dimensions" {
+test "a network link costs flat upstream RS2 transmitter energy regardless of distance or dimension" {
+    assert WIRELESS_TX_BASE_ENERGY == RS_ENERGY_WIRELESS_TRANSMITTER && WIRELESS_TX_BASE_ENERGY == 16i64
+    assert NETWORK_LINK_BASE_ENERGY == RS_ENERGY_NETWORK_TRANSMITTER && NETWORK_LINK_BASE_ENERGY == 32i64
+    assert NETWORK_LINK_ENERGY_PER_BLOCK == 0i64
+    assert NETWORK_LINK_CROSS_DIM_ENERGY == RS_ENERGY_NETWORK_TRANSMITTER && NETWORK_LINK_CROSS_DIM_ENERGY == 32i64
     let unbound: NetworkCard = NetworkCard.unbound()
     assert NetworkLink.from_card(7u32, 0i32, 0i32, 0i32, 0i32, unbound, true).is_none()
 
@@ -160,7 +164,7 @@ test "a network link costs energy by distance, or a flat amount across dimension
         dst_dim: 0i32, dx: 1i32, dy: 1i32, dz: 0i32, active: true,
     }
     assert NetworkLink.distance(link_diag) == .Some(2u64)
-    assert NetworkLink.energy_drain(link_diag) < NetworkLink.energy_drain(link_same)
+    assert NetworkLink.energy_drain(link_diag) == 32i64 && NetworkLink.energy_drain(link_same) == 32i64
 
     // Cross-dimension link pays flat cost regardless of coordinate separation.
     let link_xdim_near: NetworkLink = NetworkLink {
@@ -202,7 +206,7 @@ test "a network link costs energy by distance, or a flat amount across dimension
         src_net: 3u32, src_dim: 0i32, sx: i32_min, sy: i32_min, sz: i32_min,
         dst_dim: 0i32, dx: i32_max, dy: i32_max, dz: i32_max, active: true,
     }
-    assert NetworkLink.energy_drain(huge_link) > 0i64
+    assert NetworkLink.energy_drain(huge_link) == 32i64
 }
 
 test "the owner, card holders and strangers get their own permissions, and an inactive manager allows all" {
