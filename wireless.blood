@@ -15,20 +15,20 @@ pub const WIRELESS_MAX_RANGE_UPGRADES: u8 = 4u8
 /// Sentinel reach returned for a `WirelessTransmitter` equipped with a creative range upgrade.
 pub const WIRELESS_RANGE_UNLIMITED: u32 = 0xFFFF_FFFFu32
 
-/// Base FE/t drain of an active `WirelessTransmitter`.
-pub const WIRELESS_TX_BASE_ENERGY: i64 = 8i64
+/// Base FE/t drain of an active `WirelessTransmitter` (matches upstream `DefaultEnergyUsage.WIRELESS_TRANSMITTER`).
+pub const WIRELESS_TX_BASE_ENERGY: i64 = RS_ENERGY_WIRELESS_TRANSMITTER
 
 /// Additional FE/t drain per installed range upgrade on an active `WirelessTransmitter`.
-pub const WIRELESS_RANGE_UPGRADE_ENERGY: i64 = 8i64
+pub const WIRELESS_RANGE_UPGRADE_ENERGY: i64 = RS_ENERGY_UPGRADE_RANGE
 
-/// Base FE/t drain of an active same-dimension `NetworkLink`.
-pub const NETWORK_LINK_BASE_ENERGY: i64 = 10i64
+/// Flat FE/t drain of an active same-dimension `NetworkLink` transmitter (matches upstream `DefaultEnergyUsage.NETWORK_TRANSMITTER`).
+pub const NETWORK_LINK_BASE_ENERGY: i64 = RS_ENERGY_NETWORK_TRANSMITTER
 
-/// Additional FE/t drain per block of Euclidean distance for an active same-dimension `NetworkLink`.
-pub const NETWORK_LINK_ENERGY_PER_BLOCK: i64 = 1i64
+/// Additional FE/t drain per block of Euclidean distance for an active same-dimension `NetworkLink` (`0` in upstream RS2).
+pub const NETWORK_LINK_ENERGY_PER_BLOCK: i64 = 0i64
 
-/// Flat FE/t drain of an active cross-dimension `NetworkLink`.
-pub const NETWORK_LINK_CROSS_DIM_ENERGY: i64 = 4_000i64
+/// Flat FE/t drain of an active cross-dimension `NetworkLink` transmitter (matches upstream `DefaultEnergyUsage.NETWORK_TRANSMITTER`).
+pub const NETWORK_LINK_CROSS_DIM_ENERGY: i64 = RS_ENERGY_NETWORK_TRANSMITTER
 
 priv const WL_U32_MAX_U64: u64 = 0xFFFF_FFFFu64
 priv const WL_I32_ABS_SHIFT_LIMIT: u64 = 0x7FFF_FFFFu64
@@ -366,8 +366,8 @@ pub fn NetworkLink.distance(link: NetworkLink) -> Option<u64> {
 }
 
 /// Computes the FE/t drain of `link`: `0` when inactive, `NETWORK_LINK_CROSS_DIM_ENERGY` when
-/// cross-dimension, or distance-scaled `NETWORK_LINK_BASE_ENERGY + dist * NETWORK_LINK_ENERGY_PER_BLOCK`
-/// (saturated to `i64::MAX`) when same-dimension.
+/// cross-dimension, or `NETWORK_LINK_BASE_ENERGY` when same-dimension (flat `32` FE/t in upstream RS2;
+/// the paired `NetworkReceiver` drains `RS_ENERGY_NETWORK_RECEIVER` = `8` FE/t on its own node).
 pub fn NetworkLink.energy_drain(link: NetworkLink) -> i64 {
     if !link.active {
         return 0i64
@@ -375,19 +375,7 @@ pub fn NetworkLink.energy_drain(link: NetworkLink) -> i64 {
     if link.src_dim != link.dst_dim {
         return NETWORK_LINK_CROSS_DIM_ENERGY
     }
-    let dist_u64: u64 = wl_euclid_ceil_u64(link.sx, link.sy, link.sz, link.dx, link.dy, link.dz)
-    let max_i64_u64: u64 = resource.I64_MAX.to_u64()
-    if dist_u64 > max_i64_u64 {
-        return resource.I64_MAX
-    }
-    let dist: i64 = dist_u64.to_i64()
-    let per: i64 = NETWORK_LINK_ENERGY_PER_BLOCK
-    let scaled: i64 = if per > 0i64 && dist > resource.I64_MAX / per {
-        resource.I64_MAX
-    } else {
-        dist * per
-    }
-    resource.sat_add_i64(NETWORK_LINK_BASE_ENERGY, scaled)
+    NETWORK_LINK_BASE_ENERGY
 }
 
 /// Returns the source network ID of the first active link targeting `(dim, x, y, z)`, or `.None`.

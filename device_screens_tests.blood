@@ -472,7 +472,7 @@ test "device_screens_wireless_tx_and_network_tx_metrics_and_sync" {
     let wst: RsWirelessTxState = RsWirelessTxState.new(-1i32)
     let tx: WirelessTransmitter = WirelessTransmitter.new(-1i32, 0i32, 64i32, 0i32, 0u8, false)
     rs_wireless_tx_recompute(ws, RsPowerFlags { powered: true, redstone_powered: false }, mut wst, mut tx)
-    assert wst.active && wst.radius_blocks == 32u32 && wst.energy_drain == 24i64 && wst.linked_dim == -1i32
+    assert wst.active && wst.radius_blocks == 32u32 && wst.energy_drain == 32i64 && wst.linked_dim == -1i32
     assert rs_format_dimension(-1i32) == "Nether (-1)"
     assert rs_format_dimension(0i32) == "Overworld (0)"
     assert rs_format_dimension(1i32) == "End (1)"
@@ -504,7 +504,7 @@ test "device_screens_wireless_tx_and_network_tx_metrics_and_sync" {
     rs_network_tx_recompute(0i32, 0i32, 64i32, 0i32, .Some(NetworkCard.bind(0i32, 30i32, 64i32, 40i32)), RsLinkProbe { receiver_present: false, chunk_loaded: true, powered: true, redstone_powered: false }, mut nst)
     assert nst.status == .MissingReceiver
     rs_network_tx_recompute(0i32, 0i32, 64i32, 0i32, .Some(NetworkCard.bind(0i32, 30i32, 64i32, 40i32)), probe_ok, mut nst)
-    assert nst.status == .Connected && !nst.cross_dim && nst.distance_blocks == 50u64 && nst.energy_drain == 60i64
+    assert nst.status == .Connected && !nst.cross_dim && nst.distance_blocks == 50u64 && nst.energy_drain == 32i64
     rs_network_tx_recompute(0i32, 0i32, 64i32, 0i32, .Some(NetworkCard.bind(1i32, 0i32, 64i32, 0i32)), probe_ok, mut nst)
     assert nst.status == .Connected && nst.cross_dim && nst.energy_drain == NETWORK_LINK_CROSS_DIM_ENERGY
 
