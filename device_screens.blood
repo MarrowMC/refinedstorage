@@ -2110,7 +2110,7 @@ pub fn rs_destructor_apply(
     plan.pickup_items = st.pickup_items || st.action_mode == RsDestructorActionMode.PickupItem
     plan.silk_touch = up.silk
     plan.fortune_level = if up.silk { 0u8 } else { up.fortune }
-    st.energy_drain = DestructorPlan.energy_usage(plan) + up.speed.to_i64() * 2i64
+    st.energy_drain = DestructorPlan.energy_usage(plan) + up.speed.to_i64() * RS_ENERGY_UPGRADE_SPEED
     up
 }
 
