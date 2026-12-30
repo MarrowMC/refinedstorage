@@ -726,3 +726,23 @@ test "device_screens_slots_preserve_full_hashes_and_unfold_rs_items_past_157" {
     assert ok_spd
     assert ok_wg
 }
+
+test "destructor speed upgrade adds 4 FE/t per upgrade (#35)" {
+    assert RS_ENERGY_UPGRADE_SPEED == 4i64
+    let ds: storage.ContainerSession = new_destructor_session(1u64, 0i32, 0i32, 64i32, 0i32)
+    let st: RsDestructorState = RsDestructorState.new()
+    let plan: DestructorPlan = DestructorPlan.new_break(0i32, 0i32, 64i32, 0i32, .South, dst_ikey(2u32), false, 0u8)
+    let up0: UpgradeSet = rs_destructor_apply(mut st, ds, mut plan)
+    let base: i64 = DestructorPlan.energy_usage(plan)
+    assert up0.speed == 0u8 && st.energy_drain == base
+
+    ds.carried = dst_stack(RS_UPGRADE_SPEED, 1i32, 0u32)
+    assert rs_device_apply_click(mut ds, ds.screen_rev, 9i32, .PickupLeft, 0i32, dst_flags_ok()).status == .Applied
+    let up1: UpgradeSet = rs_destructor_apply(mut st, ds, mut plan)
+    assert up1.speed == 1u8 && st.energy_drain == base + 4i64
+
+    ds.carried = dst_stack(RS_UPGRADE_SPEED, 1i32, 0u32)
+    assert rs_device_apply_click(mut ds, ds.screen_rev, 10i32, .PickupLeft, 0i32, dst_flags_ok()).status == .Applied
+    let up2: UpgradeSet = rs_destructor_apply(mut st, ds, mut plan)
+    assert up2.speed == 2u8 && st.energy_drain == base + 8i64
+}
