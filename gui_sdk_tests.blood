@@ -2352,7 +2352,8 @@ test "side buttons draw above the panel and the search box fills its row" {
                         found_side += 1u32
                     }
                 }
-                if n.id == "grid_search" && n.bounds.h == 12.0f32 {
+                // Outer 12 px recessed well is inset by 1 px top and bottom for EDIT_FLAG_BORDERLESS (#38).
+                if n.id == "grid_search" && n.bounds.h == 10.0f32 {
                     sh_ok = true
                 }
                 ti += 1u64
@@ -2876,4 +2877,60 @@ test "the atlas uploads once and clears the colour of transparent pixels" {
             }
         }
     }
+}
+
+test "issue_38_rgs_text_box_insets_borderless_inner_rect" {
+    // Standard RS text box sizes: 3 px horizontal (1 px border + 2 px pad), 1 px vertical.
+    let g: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(93.0f32, 5.0f32, 76.0f32, 12.0f32))
+    assert g.x == 96.0f32 && g.y == 6.0f32 && g.w == 70.0f32 && g.h == 10.0f32
+    let d: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(86.0f32, 24.0f32, 68.0f32, 14.0f32))
+    assert d.x == 89.0f32 && d.y == 25.0f32 && d.w == 62.0f32 && d.h == 12.0f32
+
+    // Narrow rects stay strictly positive and never collapse to zero/negative width.
+    let n6: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(10.0f32, 10.0f32, 6.0f32, 12.0f32))
+    assert n6.x == 11.0f32 && n6.y == 11.0f32 && n6.w == 4.0f32 && n6.h == 10.0f32
+    let n3: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(10.0f32, 10.0f32, 3.0f32, 3.0f32))
+    assert n3.x == 11.0f32 && n3.y == 11.0f32 && n3.w == 1.0f32 && n3.h == 1.0f32
+    let n2: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(10.0f32, 10.0f32, 2.0f32, 2.0f32))
+    assert n2.x == 10.0f32 && n2.y == 10.0f32 && n2.w == 2.0f32 && n2.h == 2.0f32
+    let n1: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(10.0f32, 10.0f32, 1.0f32, 1.0f32))
+    assert n1.x == 10.0f32 && n1.y == 10.0f32 && n1.w == 1.0f32 && n1.h == 1.0f32
+
+    // Zero, negative, and non-finite rects return empty (0, 0, 0, 0).
+    let z0: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(5.0f32, 5.0f32, 0.0f32, 12.0f32))
+    assert z0.w == 0.0f32 && z0.h == 0.0f32
+    let zn: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(5.0f32, 5.0f32, -4.0f32, 12.0f32))
+    assert zn.w == 0.0f32 && zn.h == 0.0f32
+    let znan: marrow.Rect = rgs_text_box_inner_rect(marrow.rect(f32.from_bits(0x7FC0_0000u32), 0.0f32, 20.0f32, 12.0f32))
+    assert znan.w == 0.0f32 && znan.h == 0.0f32
+
+    // End-to-end through SimHost: rgs_text_box emits the inset Ui.text_edit node and no extra glyph_run node.
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = rgst_sim(640i32, 360i32)
+    defer marrow.sim_close(move sim)
+    provide { marrow.SimHost(sim) } {
+        let _ = rgs_text_box("rs_tb_38", "iron", "Search...", 64u32, marrow.rect(20.0f32, 30.0f32, 80.0f32, 12.0f32), false, 0u32, false)
+    }
+    let (found, count, bx, by, bw, bh): (bool, u64, f32, f32, f32, f32) =
+        std.sync.Shared.with_mutex<marrow.SimState, (bool, u64, f32, f32, f32, f32)>(sim, |mut s: marrow.SimState| -> (bool, u64, f32, f32, f32, f32) {
+            let ok: bool = false
+            let rx: f32 = 0.0f32
+            let ry: f32 = 0.0f32
+            let rw: f32 = 0.0f32
+            let rh: f32 = 0.0f32
+            let i: u64 = 0u64
+            while i < s.tree.len() {
+                if s.tree[i].id == "rs_tb_38" {
+                    ok = true
+                    rx = s.tree[i].bounds.x
+                    ry = s.tree[i].bounds.y
+                    rw = s.tree[i].bounds.w
+                    rh = s.tree[i].bounds.h
+                }
+                i += 1u64
+            }
+            (ok, s.tree.len(), rx, ry, rw, rh)
+        })
+    assert found
+    assert count == 1u64
+    assert bx == 23.0f32 && by == 31.0f32 && bw == 74.0f32 && bh == 10.0f32
 }
