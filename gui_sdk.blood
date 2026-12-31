@@ -1507,6 +1507,31 @@ priv fn rgs_scrollbar(
     next_scroll
 }
 
+// Horizontal inset: 1 px border + 2 px inner padding (EDIT_FLAG_BORDERLESS uses pad_x = 0).
+priv const RGS_TEXT_BOX_PAD_X: f32 = 3.0f32
+// Vertical inset: clears the 1 px top and bottom border while keeping vertical centering intact.
+priv const RGS_TEXT_BOX_PAD_Y: f32 = 1.0f32
+
+@budget(max_heap_allocs: 0)
+priv fn rgs_text_box_inner_rect(sr: marrow.Rect) -> marrow.Rect {
+    if !rgs_rect_is_finite(sr) || !(sr.w > 0.0f32) || !(sr.h > 0.0f32) {
+        return marrow.rect(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+    let pad_x: f32 = if sr.w > RGS_TEXT_BOX_PAD_X * 2.0f32 {
+        RGS_TEXT_BOX_PAD_X
+    } else if sr.w > 2.0f32 {
+        1.0f32
+    } else {
+        0.0f32
+    }
+    let pad_y: f32 = if sr.h > RGS_TEXT_BOX_PAD_Y * 2.0f32 {
+        RGS_TEXT_BOX_PAD_Y
+    } else {
+        0.0f32
+    }
+    marrow.rect(sr.x + pad_x, sr.y + pad_y, sr.w - pad_x * 2.0f32, sr.h - pad_y * 2.0f32)
+}
+
 priv fn rgs_text_box(
     id: str,
     val: str,
@@ -1521,7 +1546,11 @@ priv fn rgs_text_box(
     if sr.w >= 2.0f32 && sr.h >= 2.0f32 {
         rgs_solid(sr, RGS_COL_BLACK)
     }
-    let edit: marrow.InputResult = marrow.Ui.text_edit(id, val, placeholder, max_bytes, sr, marrow.EDIT_FLAG_BORDERLESS)
+    let inner: marrow.Rect = rgs_text_box_inner_rect(sr)
+    let edit: marrow.InputResult = marrow.Ui.text_edit(id, val, placeholder, max_bytes, inner, marrow.EDIT_FLAG_BORDERLESS)
+    if sr.w > 0.0f32 && sr.h > 0.0f32 && (edit.hovered || marrow.Ui.hit_test(sr)) {
+        marrow.Ui.capture_mouse()
+    }
     if (accent_rim & 0xFFu32) != 0u32 {
         rgs_border_1px(sr, accent_rim)
     } else if edit.focused {
