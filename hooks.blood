@@ -5623,7 +5623,7 @@ priv fn rhk_load_mtag_into(raw: [u8], mut tags: craft.TagStore) -> bool {
     true
 }
 
-priv fn rhk_ensure_host_vanilla_data(mut box_val: RhkLiveBox) needs { marrow.Core } {
+priv fn rhk_ensure_host_vanilla_data(mut box_val: RhkLiveBox) needs { marrow.Core, marrow.Data } {
     let max_hex: u64 = RHK_CLOT_MAX_BYTES * 2u64
     if !box_val.vcat_loaded {
         let vcat_hex: str = marrow.Core.cfg_get_str(RHK_CFG_VCAT_HEX, "")
@@ -5666,6 +5666,11 @@ priv fn rhk_ensure_host_vanilla_data(mut box_val: RhkLiveBox) needs { marrow.Cor
                 if rhk_load_mtag_into(raw.view_of(), mut box_val.state.world.tags) {
                     box_val.vanilla_tags_loaded = true
                 }
+            }
+        } else if vt_hex.is_empty() {
+            let raw: Vec<u8> = host_tag_table()
+            if rhk_load_mtag_into(raw.view_of(), mut box_val.state.world.tags) {
+                box_val.vanilla_tags_loaded = true
             }
         }
     }
